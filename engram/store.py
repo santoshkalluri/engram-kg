@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .ids import token_blob
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -136,13 +138,84 @@ class Store:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._harden_permissions()
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        # owner-only BEFORE first write, so -wal/-shm inherit the mode
+        self._chmod_db_files()
         self.conn.executescript(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;"
         )
+        self._migrate()
         self.conn.executescript(_SCHEMA)
         self.set_meta("schema_version", str(SCHEMA_VERSION))
+        self._chmod_db_files()
+
+    # -- privacy hardening ----------------------------------------------------
+    # The store holds full source text, commit history, and notes; on shared
+    # machines that must not be group/world readable.
+    def _harden_permissions(self) -> None:
+        try:
+            os.chmod(self.db_path.parent, stat.S_IRWXU)          # 700
+        except OSError:
+            pass
+
+    def _chmod_db_files(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.db_path) + suffix)
+            if p.exists():
+                try:
+                    os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)     # 600
+                except OSError:
+                    pass
+
+    # -- migrations -------------------------------------------------------------
+    def _migrate(self) -> None:
+        """Stepwise upgrade of an existing database; no-op on fresh ones."""
+        has_meta = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+        ).fetchone()
+        if not has_meta:
+            return  # fresh database: _SCHEMA creates everything at current version
+        row = self.conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        from_v = int(row["value"]) if row else 1
+        if from_v >= SCHEMA_VERSION:
+            return
+        if from_v < 2:
+            self._migrate_v1_to_v2()
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (str(SCHEMA_VERSION),))
+        self.conn.commit()
+
+    def _migrate_v1_to_v2(self) -> None:
+        """v1 -> v2: chunks.kind column; FTS rebuilt with the porter tokenizer
+        (v1 FTS was contentless without porter — it stores no text, so it
+        cannot be re-tokenized in place; rebuild from nodes/chunks/files)."""
+        cols = [r[1] for r in self.conn.execute("PRAGMA table_info(chunks)")]
+        if "kind" not in cols:
+            self.conn.execute(
+                "ALTER TABLE chunks ADD COLUMN kind TEXT NOT NULL DEFAULT 'code'")
+        self.conn.execute("DROP TABLE IF EXISTS node_fts")
+        self.conn.execute("DROP TABLE IF EXISTS chunk_fts")
+        # recreate (executescript(_SCHEMA) runs after _migrate, but the
+        # repopulation below needs them now)
+        for stmt in _SCHEMA.split(";"):
+            if "VIRTUAL TABLE" in stmt:
+                self.conn.execute(stmt)
+        for r in self.conn.execute(
+                "SELECT n.id, n.name, n.key, n.doc, f.path AS fp FROM nodes n "
+                "LEFT JOIN files f ON n.file_id=f.id"):
+            self.conn.execute(
+                "INSERT INTO node_fts(rowid, name, tokens, doc, path) VALUES(?,?,?,?,?)",
+                (r["id"], r["name"], token_blob(r["name"], r["key"], r["fp"] or ""),
+                 (r["doc"] or "")[:2000], r["fp"] or ""))
+        for r in self.conn.execute("SELECT id, text FROM chunks"):
+            self.conn.execute(
+                "INSERT INTO chunk_fts(rowid, text, tokens) VALUES(?,?,?)",
+                (r["id"], r["text"][:8000], token_blob(r["text"][:4000])))
 
     # -- meta ---------------------------------------------------------------
     def set_meta(self, key: str, value: str) -> None:
