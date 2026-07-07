@@ -11,7 +11,7 @@ from .store import Store
 
 
 def generate(store: Store, graph: Graph | None = None) -> str:
-    g = graph or Graph(store)
+    g = graph or Graph(store, eager=True)
     s = store
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 

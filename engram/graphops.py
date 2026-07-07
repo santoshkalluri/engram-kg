@@ -33,16 +33,33 @@ RELATION_WEIGHTS = {
 
 _CACHE_KEY = "weighted-undirected-v1"
 _CACHE_MAGIC = b"EGA1"
+# Above this edge count, loading the whole adjacency per process costs tens
+# of seconds (measured: ~40s at 8.5M edges on a kernel tree) while push-PPR
+# only ever touches a local neighborhood — fetch neighborhoods on demand.
+LAZY_EDGE_THRESHOLD = 1_500_000
 
 
 class Graph:
-    """Weighted undirected adjacency built once per process from the store."""
+    """Weighted undirected adjacency built once per process from the store.
 
-    def __init__(self, store: Store):
+    Lazy mode (edge_count > LAZY_EDGE_THRESHOLD): nothing is preloaded;
+    neighborhoods are fetched from SQL as traversals touch them.
+    """
+
+    def __init__(self, store: Store, eager: bool = False):
         started = time.perf_counter()
         self.n_nodes = store.node_count()
         self.adj: dict[int, list[tuple[int, float]]] = defaultdict(list)
         self.relations: dict[tuple[int, int], list[tuple[str, str, float]]] = defaultdict(list)
+        # build-time consumers (Louvain, global pagerank) need the full
+        # graph and have already paid the build cost — they pass eager=True
+        self.lazy = not eager and store.edge_count() > LAZY_EDGE_THRESHOLD
+        if self.lazy:
+            self._store = store
+            self._fetched: set[int] = set()
+            self.wdeg: dict[int, float] = {}
+            self._record_load_meta(store, started, cache_hit=False)
+            return
         stamp = self._cache_stamp(store)
         payload = store.graph_cache_payload(_CACHE_KEY, stamp)
         if payload and self._load_cache(payload):
@@ -144,12 +161,41 @@ class Graph:
             self.relations.clear()
             return False
 
+    def _ensure(self, node: int) -> None:
+        """Lazy mode: fetch one node's neighborhood (and its relation facts)."""
+        if not self.lazy or node in self._fetched:
+            return
+        self._fetched.add(node)
+        rows = self._store.conn.execute(
+            "SELECT src, dst, relation, confidence, score FROM edges "
+            "WHERE src = ? "
+            "UNION ALL "
+            "SELECT src, dst, relation, confidence, score FROM edges "
+            "WHERE dst = ?", (node, node)).fetchall()
+        w_acc: dict[int, float] = {}
+        for r in rows:
+            a, b = r["src"], r["dst"]
+            if a == b:
+                continue
+            m = b if a == node else a
+            # relations keyed by stored direction; only the endpoint fetched
+            # first records them (both-fetched pairs stay deduped)
+            if m not in self._fetched:
+                self.relations[(a, b)].append(
+                    (r["relation"], r["confidence"], r["score"]))
+            w = RELATION_WEIGHTS.get(r["relation"], 0.5) * \
+                max(0.05, min(r["score"], 1.0))
+            w_acc[m] = max(w_acc.get(m, 0.0), w)
+        nbrs = sorted(w_acc.items())
+        self.adj[node] = nbrs
+        self.wdeg[node] = sum(w for _m, w in nbrs)
+
     def degree(self, node: int) -> int:
-        return len(self.adj.get(node, ()))
+        return len(self.neighbors(node))
 
     def specificity(self, node: int) -> float:
         """Graph-native IDF: rare nodes carry more seed mass (HippoRAG)."""
-        return 1.0 / (1.0 + math.log1p(len(self.adj.get(node, ()))))
+        return 1.0 / (1.0 + math.log1p(len(self.neighbors(node))))
 
     def ppr_power(self, seeds: dict[int, float], damping: float = 0.85,
                   max_iter: int = 40, tol: float = 1.0e-8) -> dict[int, float]:
@@ -214,7 +260,7 @@ class Graph:
             if rn <= threshold(n):
                 continue
             residual[n] = 0.0
-            nbrs = self.adj.get(n)
+            nbrs = self.neighbors(n)
             if not nbrs:
                 reserve[n] += rn
                 continue
@@ -260,7 +306,7 @@ class Graph:
                 return list(reversed(path))
             if d > dist.get(n, math.inf):
                 continue
-            for m, w in self.adj.get(n, ()):
+            for m, w in self.neighbors(n):
                 nd = d + 1.0 / max(w, 0.05)
                 if nd < dist.get(m, math.inf):
                     dist[m] = nd
@@ -269,18 +315,28 @@ class Graph:
         return None
 
     def neighbors(self, node: int) -> list[tuple[int, float]]:
+        self._ensure(node)
         return self.adj.get(node, [])
 
     def edge_info(self, a: int, b: int) -> list[tuple[str, str, float]]:
+        self._ensure(a)
         return self.relations.get((a, b), []) or self.relations.get((b, a), [])
 
     def oriented(self, a: int, b: int) -> list[tuple[int, int, str, str, float]]:
         """Edge facts with true stored direction: (src, dst, rel, conf, score)."""
+        self._ensure(a)
         out = [(a, b, rel, conf, sc) for rel, conf, sc in self.relations.get((a, b), [])]
         out += [(b, a, rel, conf, sc) for rel, conf, sc in self.relations.get((b, a), [])]
         return out
 
     def top_by_degree(self, k: int = 10) -> list[tuple[int, int]]:
+        if self.lazy:
+            rows = self._store.conn.execute(
+                "SELECT n, SUM(c) FROM ("
+                "SELECT src AS n, COUNT(*) AS c FROM edges GROUP BY src "
+                "UNION ALL SELECT dst AS n, COUNT(*) AS c FROM edges GROUP BY dst"
+                ") GROUP BY n ORDER BY SUM(c) DESC LIMIT ?", (k,)).fetchall()
+            return [(r[0], r[1]) for r in rows]
         return sorted(((n, len(nb)) for n, nb in self.adj.items()),
                       key=lambda t: -t[1])[:k]
 

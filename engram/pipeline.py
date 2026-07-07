@@ -113,7 +113,7 @@ def build(root: Path, db_path: Path | None = None,
             stats.git_stats = mine(store, root)
         if progress:
             progress("  detecting communities...")
-        graph = Graph(store)
+        graph = Graph(store, eager=True)
         assignment = detect_and_store(store, graph)
         stats.communities = len(set(assignment.values())) if assignment else 0
     else:
