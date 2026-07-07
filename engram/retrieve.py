@@ -313,6 +313,18 @@ class Retriever:
                 ans.communities.append(f"{row['label']} ({row['size']} nodes: {row['summary']})")
         return ans
 
+    def _best_node(self, name: str) -> int | None:
+        """Single-node lookup with the same test/fixture demotion as query()."""
+        hits = self.store.search_nodes(_query_terms(name), limit=8)
+        if not hits:
+            return None
+        rows = self.store.get_nodes([nid for nid, _s in hits])
+        for nid, _s in hits:
+            fp = (rows[nid]["file_path"] or "").lower() if nid in rows else ""
+            if not any(m in fp for m in _DEMOTED_PATH_MARKERS):
+                return nid
+        return hits[0][0]
+
     def _file_git_meta(self, path: str) -> dict | None:
         nid = self.store.node_id(path)
         if nid is None:
@@ -328,14 +340,16 @@ class Retriever:
         from pathlib import Path
         from .gitmine import symbol_log
 
-        terms = _query_terms(name)
-        hits = self.store.search_nodes(terms, limit=5)
-        if not hits:
+        nid = self._best_node(name)
+        if nid is None:
             return f"no node matching {name!r}"
-        nid = hits[0][0]
         r = self.store.get_nodes([nid])[nid]
         rel, ls, le = r["file_path"], r["line_start"], r["line_end"]
         out = [f"WHY {r['key']}  ({rel}:{ls}-{le})"]
+        if r["meta"]:
+            oc = json.loads(r["meta"]).get("observed_calls")
+            if oc:
+                out.append(f"runtime: called {oc}x in observed runs")
 
         root = self.store.get_meta("root")
         if root and rel:
@@ -408,17 +422,19 @@ class Retriever:
         return "\n".join(lines)
 
     def explain(self, name: str) -> str:
-        terms = _query_terms(name)
-        hits = self.store.search_nodes(terms, limit=5)
-        if not hits:
+        nid = self._best_node(name)
+        if nid is None:
             return f"no node matching {name!r}"
-        nid = hits[0][0]
         rows = self.store.get_nodes([nid])
         r = rows[nid]
         out = [f"NODE {r['key']}",
                f"  kind: {r['kind']}   file: {r['file_path']}:{r['line_start']}-{r['line_end']}"]
         if r["signature"]:
             out.append(f"  signature: {r['signature']}")
+        if r["meta"]:
+            oc = json.loads(r["meta"]).get("observed_calls")
+            if oc:
+                out.append(f"  runtime: called {oc}x in observed runs")
         if r["doc"]:
             out.append(f"  doc: {r['doc'][:300]}")
         if r["community"] is not None:

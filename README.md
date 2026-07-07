@@ -11,8 +11,9 @@ graph** — with retrieval that returns real source passages, not just node name
 - **HippoRAG-class retrieval.** BM25 seeding (porter-stemmed, subtoken-aware)
   → personalized PageRank over the typed graph → hybrid-ranked passages with
   `file:line` citations, packed to a token budget.
-- **Honest provenance.** Every edge is `EXTRACTED | INFERRED | AMBIGUOUS` with
-  a confidence score and source location. Resolvers bail rather than guess.
+- **Honest provenance.** Every edge is `OBSERVED | EXTRACTED | INFERRED |
+  AMBIGUOUS` with a confidence score and source location. Resolvers bail
+  rather than guess; witnessed beats parsed beats inferred.
 
 ## Quick start
 
@@ -29,6 +30,8 @@ engram overview                   # PageRank-central nodes + community map
 engram report                     # REPORT.md audit (provenance stats, bridges)
 engram viz                        # self-contained interactive graph.html
 engram export json|graphml|cypher|dot
+engram observe -- pytest -q       # run anything under the tracer; observed calls
+                                  #   flow back into the graph as OBSERVED edges
 engram serve                      # MCP stdio server (engram_query/explain/path/overview)
 engram watch ~/my-project         # poll + incremental rebuild
 ```
@@ -92,6 +95,24 @@ deterministically (zero LLM) from git history and comments:
 `engram why <symbol>` combines all of it with a line-precise `git log -L`
 of exactly that symbol's range. Not a git repo? Everything degrades
 gracefully to the structural graph.
+
+## The runtime layer
+
+Static analysis guesses; execution knows. `engram observe -- <command>` runs
+any Python command (your test suite, a repro script, the app itself) under a
+call tracer and merges what actually happened into the graph:
+
+- observed caller→callee pairs become `calls` edges with confidence
+  **OBSERVED** — witnessed, not parsed
+- static edges that fired get *confirmed*; edges static analysis could not
+  see — `getattr` dispatch, registries, callbacks, duck typing — get
+  *discovered* (self-hosted run on engram's own tests: 101 confirmed,
+  **34 discovered**, 962 calls witnessed)
+- call counts land on nodes (`runtime: called 962x in observed runs`) and in
+  edge weights, so hot paths are queryable
+
+Python-only (the tracer rides `sys.setprofile` inside the observed process);
+other languages keep their static graph.
 
 ## How it works
 

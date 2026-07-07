@@ -83,6 +83,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("format", choices=["json", "graphml", "cypher", "dot"])
     p.add_argument("--out", default=None)
 
+    p = sub.add_parser("observe", help="run a command under the runtime tracer "
+                                       "and merge observed calls into the graph "
+                                       "(e.g. engram observe -- pytest -q)")
+    p.add_argument("command", nargs=argparse.REMAINDER,
+                   help="command to run (prefix with -- to pass flags)")
+
     sub.add_parser("serve", help="MCP stdio server")
 
     p = sub.add_parser("watch", help="poll for changes and rebuild")
@@ -133,6 +139,18 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "why":
         from .retrieve import Retriever
         print(Retriever(store).why(args.name))
+    elif args.cmd == "observe":
+        from .observe import observe
+        cmd = [c for c in args.command if c != "--"]
+        if not cmd:
+            print("usage: engram observe -- <command...>", file=sys.stderr)
+            store.close()
+            return 1
+        root = Path(store.get_meta("root") or ".")
+        code, ostats = observe(store, root, cmd)
+        print("observe: " + ", ".join(f"{k}={v}" for k, v in sorted(ostats.items())))
+        store.close()
+        return code
     elif args.cmd == "path":
         from .retrieve import Retriever
         print(Retriever(store).path(args.a, args.b))

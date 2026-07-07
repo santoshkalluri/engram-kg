@@ -42,8 +42,10 @@ def generate(store: Store, graph: Graph | None = None) -> str:
         "",
     ]
     total_e = max(s.edge_count(), 1)
-    for label in ("EXTRACTED", "INFERRED", "AMBIGUOUS"):
+    for label in ("OBSERVED", "EXTRACTED", "INFERRED", "AMBIGUOUS"):
         n = conf.get(label, 0)
+        if label == "OBSERVED" and n == 0:
+            continue  # only appears after an `engram observe` run
         out.append(f"- {label}: {n} edges ({100 * n / total_e:.1f}%)")
     out += ["", "By relation: " + ", ".join(f"{r['relation']}={r['c']}" for r in rel_rows), ""]
 
