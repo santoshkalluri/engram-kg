@@ -7,7 +7,7 @@ name = "engram-kg"
 version = "0.2.0"
 description = "Turn any codebase or document folder into a queryable knowledge graph with personalized-PageRank retrieval. Zero required dependencies, zero LLM calls to build."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 keywords = ["knowledge-graph", "graphrag", "pagerank", "code-intelligence", "rag", "retrieval"]
 dependencies = []
