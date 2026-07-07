@@ -1,0 +1,115 @@
+# engram
+
+Turn any codebase or document folder into a persistent, queryable **knowledge
+graph** — with retrieval that returns real source passages, not just node names.
+
+- **Zero required dependencies.** Pure Python stdlib (SQLite + FTS5). Optional
+  single-wheel tree-sitter backend for 15+ languages.
+- **Zero LLM calls to build.** Extraction is deterministic: stdlib `ast` for
+  Python, tree-sitter or curated regex for other languages, structural parsing
+  for Markdown/RST/configs.
+- **HippoRAG-class retrieval.** BM25 seeding (porter-stemmed, subtoken-aware)
+  → personalized PageRank over the typed graph → hybrid-ranked passages with
+  `file:line` citations, packed to a token budget.
+- **Honest provenance.** Every edge is `EXTRACTED | INFERRED | AMBIGUOUS` with
+  a confidence score and source location. Resolvers bail rather than guess.
+
+## Quick start
+
+```bash
+pip install -e .                  # zero deps; add '.[treesitter]' for AST on JS/TS/Go/Rust/...
+engram build ~/my-project         # first build; re-runs are incremental (content-hash)
+engram query "how does login validate the token?"
+engram query "..." --json         # machine-readable, for agents
+engram explain TokenValidator     # node card: location, signature, all edges
+engram path login check_signature # weighted shortest path
+engram overview                   # PageRank-central nodes + community map
+engram report                     # REPORT.md audit (provenance stats, bridges)
+engram viz                        # self-contained interactive graph.html
+engram export json|graphml|cypher|dot
+engram serve                      # MCP stdio server (engram_query/explain/path/overview)
+engram watch ~/my-project         # poll + incremental rebuild
+```
+
+Everything lives in `<root>/.engram/engram.db` (SQLite, WAL). Requires SQLite
+≥ 3.43 (Python 3.11+ on any 2023+ distro is fine).
+
+## Why not graphify?
+
+engram was built as a from-scratch answer to
+[graphify](https://github.com/safishamsi/graphify), keeping its best ideas
+(provenance discipline, determinism, incremental builds, community detection)
+and replacing its weakest layer — retrieval. Measured on graphify's own repo
+(~45k LOC), same questions, same 2000-token budget, graphify v0.9.8 in its
+zero-LLM AST configuration (see `BENCHMARK.md` for the full method):
+
+| Metric (10 questions with verified ground truth) | graphify | engram |
+|---|---|---|
+| ground-truth file mentioned | 10/10 | 10/10 |
+| ground-truth symbol mentioned | 8/10 | 9/10 |
+| **implementation visible in answer** (verbatim `def` line) | **0/5** | **3/5** |
+| total query wall-time (10 queries) | 7.7s | 3.3s |
+| build time (full) | 8.1s | 4.8s |
+
+The third row is the one that matters for agents: graphify's query output is
+node labels and edge lines, so the agent must open files afterwards; engram's
+output contains the ranked implementation text itself.
+
+Architectural differences:
+
+| | graphify 0.9.8 | engram |
+|---|---|---|
+| query | lexical trigram/IDF seeds + BFS, depth hardcoded 2 | BM25 seeds → personalized PageRank (multi-hop by construction) |
+| answer payload | node labels + edges | ranked source passages + edges, budget-packed |
+| importance | raw degree | global/personalized PageRank + node specificity |
+| store | one indented graph.json, re-parsed per query | SQLite + FTS5, indexed, incremental |
+| `import helper; helper.transform()` | unresolved (documented gap) | resolved `EXTRACTED` via per-file import tables |
+| docs/papers | need an LLM or agent subagents | deterministic section/link/symbol extraction |
+| install | ~30 tree-sitter grammar wheels required | zero deps; one optional wheel |
+
+## How it works
+
+```
+scan → extract (per file) → link (cross-file resolve) → SQLite store
+     → Louvain communities → report / viz / export / MCP
+
+query: subtoken+stemmed FTS5 BM25 over names and chunk text
+     → seed weights × node specificity (graph-native IDF)
+     → personalized PageRank, edge weights = relation type × confidence
+     → passages ranked by α·PPR-rank + β·BM25 (+seed bonus, −test/fixture demotion)
+     → token-budgeted context pack with file:line citations
+```
+
+**Extraction.** Python gets full stdlib-`ast` fidelity: classes, methods,
+imports with alias tables, inheritance, decorators, and *receiver-aware* call
+sites (`helper.transform()`, `self.method()`, `v = Cls(); v.method()`).
+Markdown/RST become section trees with path links, wikilinks, and
+`inline_code` symbol references. Other languages use tree-sitter when
+installed (real AST — strings and comments can't fake calls) or curated regex
+as the zero-dependency floor. Configs (JSON/YAML/TOML/INI) contribute their
+top-level keys.
+
+**Linking.** Cross-file references resolve conservatively: import-guided call
+resolution is `EXTRACTED 1.0`; unique global name match is `INFERRED 0.8`;
+2–4 candidates resolve only with directory proximity (`INFERRED 0.6`);
+otherwise engram *bails rather than guesses*. Same-named symbols across files
+get `similar` edges (the HippoRAG synonym layer) with hub caps.
+
+**Communities.** Pure-Python Louvain (validated at modularity 0.419 on the
+Zachary karate club), deterministic ordering, TF-IDF labels, cohesion scores.
+
+## Tests
+
+```bash
+python -m pytest tests/ -q        # 33 tests, +3 with tree-sitter installed
+```
+
+Covers: extractors (incl. the receiver-aware cases), linker confidence policy,
+Louvain quality gates, PPR properties, incremental add/modify/delete, FTS
+hygiene after deletion, sensitive-file skipping, budget rendering, all
+exporters, the MCP server round-trip, and the CLI end-to-end.
+
+## Design notes
+
+See `DESIGN.md` for the full rationale and `BENCHMARK.md` for the
+head-to-head method and raw results.

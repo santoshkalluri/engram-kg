@@ -1,0 +1,372 @@
+"""SQLite persistence layer: nodes, edges, chunks, FTS5 indexes, manifest."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .ids import token_blob
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY,
+  path TEXT UNIQUE NOT NULL,          -- repo-relative, forward slashes
+  lang TEXT NOT NULL,
+  kind TEXT NOT NULL,                 -- code | doc | config
+  sha256 TEXT NOT NULL,
+  mtime REAL NOT NULL,
+  size INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+  id INTEGER PRIMARY KEY,
+  key TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,                 -- module|class|function|method|section|concept|file|config
+  file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
+  line_start INTEGER,
+  line_end INTEGER,
+  signature TEXT,
+  doc TEXT,
+  community INTEGER,
+  meta TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
+CREATE INDEX IF NOT EXISTS idx_nodes_community ON nodes(community);
+
+CREATE TABLE IF NOT EXISTS edges (
+  id INTEGER PRIMARY KEY,
+  src INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  dst INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL,             -- calls|imports|contains|inherits|references|links|similar|defines
+  confidence TEXT NOT NULL,           -- EXTRACTED | INFERRED | AMBIGUOUS
+  score REAL NOT NULL DEFAULT 1.0,
+  weight REAL NOT NULL DEFAULT 1.0,
+  file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
+  line INTEGER,
+  UNIQUE(src, dst, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src);
+CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);
+CREATE INDEX IF NOT EXISTS idx_edges_file ON edges(file_id);
+
+CREATE TABLE IF NOT EXISTS chunks (
+  id INTEGER PRIMARY KEY,
+  node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  line_start INTEGER NOT NULL,
+  line_end INTEGER NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_node ON chunks(node_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
+
+CREATE TABLE IF NOT EXISTS rawrefs (
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                 -- call | import | link
+  data TEXT NOT NULL                  -- JSON payload
+);
+CREATE INDEX IF NOT EXISTS idx_rawrefs_file ON rawrefs(file_id);
+
+CREATE TABLE IF NOT EXISTS communities (
+  id INTEGER PRIMARY KEY,
+  label TEXT,
+  size INTEGER,
+  cohesion REAL,
+  summary TEXT
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
+  name, tokens, doc, path, content='', contentless_delete=1,
+  tokenize='porter unicode61'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
+  text, tokens, content='', contentless_delete=1,
+  tokenize='porter unicode61'
+);
+"""
+
+
+@dataclass
+class NodeRec:
+    key: str
+    name: str
+    kind: str
+    file: str | None = None            # repo-relative path
+    line_start: int | None = None
+    line_end: int | None = None
+    signature: str | None = None
+    doc: str | None = None
+    meta: dict = field(default_factory=dict)
+
+
+@dataclass
+class EdgeRec:
+    src: str                           # node key
+    dst: str                           # node key
+    relation: str
+    confidence: str = "EXTRACTED"
+    score: float = 1.0
+    weight: float = 1.0
+    file: str | None = None
+    line: int | None = None
+
+
+@dataclass
+class ChunkRec:
+    node_key: str | None
+    file: str
+    line_start: int
+    line_end: int
+    text: str
+
+
+class Store:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;"
+        )
+        self.conn.executescript(_SCHEMA)
+        self.set_meta("schema_version", str(SCHEMA_VERSION))
+
+    # -- meta ---------------------------------------------------------------
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        self.conn.commit()
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    # -- files / manifest ---------------------------------------------------
+    def manifest(self) -> dict[str, str]:
+        """path -> sha256 for incremental diffing."""
+        return {r["path"]: r["sha256"] for r in self.conn.execute("SELECT path, sha256 FROM files")}
+
+    def upsert_file(self, path: str, lang: str, kind: str, sha256: str,
+                    mtime: float, size: int) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO files(path, lang, kind, sha256, mtime, size) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(path) DO UPDATE SET lang=excluded.lang, kind=excluded.kind, "
+            "sha256=excluded.sha256, mtime=excluded.mtime, size=excluded.size "
+            "RETURNING id", (path, lang, kind, sha256, mtime, size))
+        return cur.fetchone()["id"]
+
+    def file_id(self, path: str) -> int | None:
+        row = self.conn.execute("SELECT id FROM files WHERE path=?", (path,)).fetchone()
+        return row["id"] if row else None
+
+    def purge_file(self, path: str) -> None:
+        """Remove a file and everything extracted from it (nodes cascade)."""
+        fid = self.file_id(path)
+        if fid is None:
+            return
+        node_ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM nodes WHERE file_id=?", (fid,))]
+        chunk_ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM chunks WHERE file_id=?", (fid,))]
+        for nid in node_ids:
+            self.conn.execute("DELETE FROM node_fts WHERE rowid=?", (nid,))
+        for cid in chunk_ids:
+            self.conn.execute("DELETE FROM chunk_fts WHERE rowid=?", (cid,))
+        # Edges *evidenced* by this file go too, even between foreign nodes.
+        self.conn.execute("DELETE FROM edges WHERE file_id=?", (fid,))
+        self.conn.execute("DELETE FROM files WHERE id=?", (fid,))
+        self.conn.commit()
+
+    # -- nodes / edges / chunks ----------------------------------------------
+    def insert_nodes(self, nodes: list[NodeRec]) -> dict[str, int]:
+        """Insert or update nodes; returns key -> rowid."""
+        out: dict[str, int] = {}
+        for n in nodes:
+            fid = self.file_id(n.file) if n.file else None
+            cur = self.conn.execute(
+                "INSERT INTO nodes(key, name, kind, file_id, line_start, line_end, signature, doc, meta) "
+                "VALUES(?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET name=excluded.name, kind=excluded.kind, "
+                "file_id=excluded.file_id, line_start=excluded.line_start, line_end=excluded.line_end, "
+                "signature=excluded.signature, doc=excluded.doc, meta=excluded.meta "
+                "RETURNING id",
+                (n.key, n.name, n.kind, fid, n.line_start, n.line_end,
+                 n.signature, n.doc, json.dumps(n.meta) if n.meta else None))
+            nid = cur.fetchone()["id"]
+            out[n.key] = nid
+            self.conn.execute("DELETE FROM node_fts WHERE rowid=?", (nid,))
+            self.conn.execute(
+                "INSERT INTO node_fts(rowid, name, tokens, doc, path) VALUES(?,?,?,?,?)",
+                (nid, n.name, token_blob(n.name, n.key, n.file or ""),
+                 (n.doc or "")[:2000], n.file or ""))
+        self.conn.commit()
+        return out
+
+    def node_id(self, key: str) -> int | None:
+        row = self.conn.execute("SELECT id FROM nodes WHERE key=?", (key,)).fetchone()
+        return row["id"] if row else None
+
+    def node_ids(self, keys: list[str]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for i in range(0, len(keys), 500):
+            batch = keys[i:i + 500]
+            q = ",".join("?" * len(batch))
+            for r in self.conn.execute(f"SELECT id, key FROM nodes WHERE key IN ({q})", batch):
+                out[r["key"]] = r["id"]
+        return out
+
+    def insert_edges(self, edges: list[EdgeRec]) -> int:
+        keys = {e.src for e in edges} | {e.dst for e in edges}
+        idmap = self.node_ids(sorted(keys))
+        n = 0
+        for e in edges:
+            s, d = idmap.get(e.src), idmap.get(e.dst)
+            if s is None or d is None or s == d:
+                continue
+            fid = self.file_id(e.file) if e.file else None
+            self.conn.execute(
+                "INSERT INTO edges(src, dst, relation, confidence, score, weight, file_id, line) "
+                "VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(src, dst, relation) DO UPDATE SET confidence=excluded.confidence, "
+                "score=excluded.score, weight=excluded.weight, file_id=excluded.file_id, line=excluded.line",
+                (s, d, e.relation, e.confidence, e.score, e.weight, fid, e.line))
+            n += 1
+        self.conn.commit()
+        return n
+
+    def insert_chunks(self, chunks: list[ChunkRec]) -> int:
+        n = 0
+        for c in chunks:
+            fid = self.file_id(c.file)
+            if fid is None:
+                continue
+            nid = self.node_id(c.node_key) if c.node_key else None
+            cur = self.conn.execute(
+                "INSERT INTO chunks(node_id, file_id, line_start, line_end, text) VALUES(?,?,?,?,?)",
+                (nid, fid, c.line_start, c.line_end, c.text))
+            cid = cur.lastrowid
+            self.conn.execute(
+                "INSERT INTO chunk_fts(rowid, text, tokens) VALUES(?,?,?)",
+                (cid, c.text[:8000], token_blob(c.text[:4000])))
+            n += 1
+        self.conn.commit()
+        return n
+
+    # -- raw refs (unresolved cross-file references) ---------------------------
+    def replace_rawrefs(self, path: str, refs: list[tuple[str, dict]]) -> None:
+        fid = self.file_id(path)
+        if fid is None:
+            return
+        self.conn.execute("DELETE FROM rawrefs WHERE file_id=?", (fid,))
+        self.conn.executemany(
+            "INSERT INTO rawrefs(file_id, kind, data) VALUES(?,?,?)",
+            [(fid, kind, json.dumps(data)) for kind, data in refs])
+        self.conn.commit()
+
+    def all_rawrefs(self) -> list[tuple[str, dict]]:
+        return [(r["kind"], json.loads(r["data"])) for r in self.conn.execute(
+            "SELECT kind, data FROM rawrefs")]
+
+    def delete_edges_by_relation(self, relations: list[str]) -> None:
+        q = ",".join("?" * len(relations))
+        self.conn.execute(f"DELETE FROM edges WHERE relation IN ({q})", relations)
+        self.conn.commit()
+
+    # -- FTS search -----------------------------------------------------------
+    @staticmethod
+    def _fts_query(terms: list[str]) -> str:
+        safe = [t.replace('"', "") for t in terms if t]
+        return " OR ".join(f'"{t}"' for t in safe) if safe else '""'
+
+    def search_nodes(self, terms: list[str], limit: int = 40) -> list[tuple[int, float]]:
+        """Returns (node_id, bm25_score) — higher is better."""
+        q = self._fts_query(terms)
+        try:
+            rows = self.conn.execute(
+                "SELECT rowid, bm25(node_fts, 8.0, 4.0, 2.0, 3.0) AS r FROM node_fts "
+                "WHERE node_fts MATCH ? ORDER BY r LIMIT ?", (q, limit)).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [(r["rowid"], -r["r"]) for r in rows]
+
+    def search_chunks(self, terms: list[str], limit: int = 60) -> list[tuple[int, float]]:
+        q = self._fts_query(terms)
+        try:
+            rows = self.conn.execute(
+                "SELECT rowid, bm25(chunk_fts, 3.0, 2.0) AS r FROM chunk_fts "
+                "WHERE chunk_fts MATCH ? ORDER BY r LIMIT ?", (q, limit)).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [(r["rowid"], -r["r"]) for r in rows]
+
+    # -- graph access ----------------------------------------------------------
+    def all_edges(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT src, dst, relation, confidence, score, weight FROM edges").fetchall()
+
+    def node_count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) c FROM nodes").fetchone()["c"]
+
+    def edge_count(self) -> int:
+        return self.conn.execute("SELECT COUNT(*) c FROM edges").fetchone()["c"]
+
+    def get_nodes(self, ids: list[int]) -> dict[int, sqlite3.Row]:
+        out: dict[int, sqlite3.Row] = {}
+        for i in range(0, len(ids), 500):
+            batch = ids[i:i + 500]
+            q = ",".join("?" * len(batch))
+            for r in self.conn.execute(
+                    f"SELECT n.*, f.path AS file_path FROM nodes n "
+                    f"LEFT JOIN files f ON n.file_id = f.id WHERE n.id IN ({q})", batch):
+                out[r["id"]] = r
+        return out
+
+    def chunks_for_nodes(self, node_ids: list[int]) -> list[sqlite3.Row]:
+        out: list[sqlite3.Row] = []
+        for i in range(0, len(node_ids), 500):
+            batch = node_ids[i:i + 500]
+            q = ",".join("?" * len(batch))
+            out.extend(self.conn.execute(
+                f"SELECT c.*, f.path AS file_path FROM chunks c "
+                f"JOIN files f ON c.file_id = f.id WHERE c.node_id IN ({q})", batch))
+        return out
+
+    def get_chunks(self, ids: list[int]) -> dict[int, sqlite3.Row]:
+        out: dict[int, sqlite3.Row] = {}
+        for i in range(0, len(ids), 500):
+            batch = ids[i:i + 500]
+            q = ",".join("?" * len(batch))
+            for r in self.conn.execute(
+                    f"SELECT c.*, f.path AS file_path FROM chunks c "
+                    f"JOIN files f ON c.file_id = f.id WHERE c.id IN ({q})", batch):
+                out[r["id"]] = r
+        return out
+
+    def set_communities(self, assignment: dict[int, int],
+                        info: list[tuple[int, str, int, float, str]]) -> None:
+        self.conn.execute("UPDATE nodes SET community=NULL")
+        self.conn.executemany(
+            "UPDATE nodes SET community=? WHERE id=?",
+            [(cid, nid) for nid, cid in assignment.items()])
+        self.conn.execute("DELETE FROM communities")
+        self.conn.executemany(
+            "INSERT INTO communities(id, label, size, cohesion, summary) VALUES(?,?,?,?,?)", info)
+        self.conn.commit()
+
+    def touch_build_stamp(self) -> None:
+        self.set_meta("last_build", str(time.time()))
+
+    def close(self) -> None:
+        self.conn.close()

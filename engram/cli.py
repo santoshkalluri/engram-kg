@@ -1,0 +1,172 @@
+"""engram CLI.
+
+  engram build [PATH]              build/update the graph (incremental)
+  engram query "QUESTION"          hybrid PPR retrieval with passages
+  engram explain NAME              node card
+  engram path A B                  weighted shortest path
+  engram overview                  central nodes + communities
+  engram report                    write REPORT.md
+  engram viz                       write graph.html (self-contained)
+  engram export json|graphml|cypher|dot
+  engram serve                     MCP stdio server
+  engram watch [PATH]              poll for changes, rebuild incrementally
+  engram stats                     store statistics
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .pipeline import build, default_db_path
+from .store import Store
+
+
+def _find_db(start: Path) -> Path | None:
+    cur = start.resolve()
+    for p in (cur, *cur.parents):
+        cand = p / ".engram" / "engram.db"
+        if cand.exists():
+            return cand
+    return None
+
+
+def _open_store(args) -> Store:
+    db = Path(args.db) if getattr(args, "db", None) else _find_db(Path.cwd())
+    if db is None or not db.exists():
+        print("no graph found — run `engram build [path]` first", file=sys.stderr)
+        raise SystemExit(1)
+    return Store(db)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="engram", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"engram {__version__}")
+    ap.add_argument("--db", help="path to engram.db (default: nearest .engram/engram.db)")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("build", help="build or incrementally update the graph")
+    p.add_argument("path", nargs="?", default=".")
+
+    p = sub.add_parser("query", help="ask a question")
+    p.add_argument("question")
+    p.add_argument("--budget", type=int, default=2500, help="token budget for output")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--top", type=int, default=25, help="PPR nodes to consider")
+
+    p = sub.add_parser("explain", help="explain one entity")
+    p.add_argument("name")
+
+    p = sub.add_parser("path", help="shortest path between two entities")
+    p.add_argument("a")
+    p.add_argument("b")
+
+    sub.add_parser("overview", help="global view: central nodes + communities")
+
+    p = sub.add_parser("report", help="write REPORT.md")
+    p.add_argument("--out", default=None)
+
+    p = sub.add_parser("viz", help="write interactive graph.html")
+    p.add_argument("--out", default=None)
+
+    p = sub.add_parser("export", help="export the graph")
+    p.add_argument("format", choices=["json", "graphml", "cypher", "dot"])
+    p.add_argument("--out", default=None)
+
+    sub.add_parser("serve", help="MCP stdio server")
+
+    p = sub.add_parser("watch", help="poll for changes and rebuild")
+    p.add_argument("path", nargs="?", default=".")
+    p.add_argument("--interval", type=float, default=3.0)
+
+    sub.add_parser("stats", help="store statistics")
+
+    args = ap.parse_args(argv)
+    if not args.cmd:
+        ap.print_help()
+        return 0
+
+    if args.cmd == "build":
+        root = Path(args.path).resolve()
+        if not root.exists():
+            print(f"path not found: {root}", file=sys.stderr)
+            return 1
+        db = Path(args.db) if args.db else default_db_path(root)
+        stats = build(root, db, progress=print)
+        print(stats.summary())
+        print(f"db: {db}")
+        return 0
+
+    if args.cmd == "watch":
+        root = Path(args.path).resolve()
+        db = Path(args.db) if args.db else default_db_path(root)
+        print(f"watching {root} (ctrl-c to stop)")
+        try:
+            while True:
+                stats = build(root, db)
+                if stats.files_extracted or stats.files_deleted:
+                    print(f"[{time.strftime('%H:%M:%S')}] {stats.summary()}")
+                time.sleep(args.interval)
+        except KeyboardInterrupt:
+            return 0
+
+    store = _open_store(args)
+    out_dir = store.db_path.parent
+
+    if args.cmd == "query":
+        from .retrieve import Retriever
+        ans = Retriever(store).query(args.question, top_nodes=args.top)
+        print(ans.to_json() if args.json else ans.render(args.budget))
+    elif args.cmd == "explain":
+        from .retrieve import Retriever
+        print(Retriever(store).explain(args.name))
+    elif args.cmd == "path":
+        from .retrieve import Retriever
+        print(Retriever(store).path(args.a, args.b))
+    elif args.cmd == "overview":
+        from .retrieve import Retriever
+        print(Retriever(store).overview())
+    elif args.cmd == "report":
+        from .report import generate
+        out = Path(args.out) if args.out else out_dir / "REPORT.md"
+        out.write_text(generate(store), encoding="utf-8")
+        print(f"wrote {out}")
+    elif args.cmd == "viz":
+        from .viz import to_html
+        out = Path(args.out) if args.out else out_dir / "graph.html"
+        mode = to_html(store, out)
+        print(f"wrote {out} ({mode})")
+    elif args.cmd == "export":
+        from . import export as ex
+        default_names = {"json": "graph.json", "graphml": "graph.graphml",
+                         "cypher": "graph.cypher", "dot": "graph.dot"}
+        out = Path(args.out) if args.out else out_dir / default_names[args.format]
+        {"json": ex.to_json, "graphml": ex.to_graphml,
+         "cypher": ex.to_cypher, "dot": ex.to_dot}[args.format](store, out)
+        print(f"wrote {out}")
+    elif args.cmd == "serve":
+        from .mcp import serve
+        db_path = store.db_path
+        store.close()
+        serve(db_path)
+    elif args.cmd == "stats":
+        print(f"db: {store.db_path}")
+        print(f"root: {store.get_meta('root')}")
+        print(f"version: {store.get_meta('engram_version')}")
+        print(f"nodes: {store.node_count()}  edges: {store.edge_count()}")
+        for r in store.conn.execute(
+                "SELECT kind, COUNT(*) c FROM nodes GROUP BY kind ORDER BY c DESC"):
+            print(f"  {r['kind']}: {r['c']}")
+        for r in store.conn.execute(
+                "SELECT confidence, COUNT(*) c FROM edges GROUP BY confidence"):
+            print(f"  {r['confidence']}: {r['c']}")
+    store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
