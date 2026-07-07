@@ -43,6 +43,18 @@ _TOOLS = [
         },
     },
     {
+        "name": "engram_why",
+        "description": "Intent & history of one symbol: line-precise git log, "
+                       "fix-density trap score, hidden co-change coupling, and "
+                       "HACK/FIXME cautions. Answers 'why is this code like this' "
+                       "and 'what will I break'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+    },
+    {
         "name": "engram_path",
         "description": "Weighted shortest path between two named entities.",
         "inputSchema": {
@@ -69,6 +81,8 @@ class McpServer:
             return r.query(args["question"]).render(int(args.get("budget", 2500)))
         if name == "engram_explain":
             return r.explain(args["name"])
+        if name == "engram_why":
+            return r.why(args["name"])
         if name == "engram_path":
             return r.path(args["a"], args["b"])
         if name == "engram_overview":

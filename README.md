@@ -22,6 +22,8 @@ engram build ~/my-project         # first build; re-runs are incremental (conten
 engram query "how does login validate the token?"
 engram query "..." --json         # machine-readable, for agents
 engram explain TokenValidator     # node card: location, signature, all edges
+engram why charge                 # intent: line-precise git log, trap score,
+                                  #   hidden co-change coupling, HACK/FIXME cautions
 engram path login check_signature # weighted shortest path
 engram overview                   # PageRank-central nodes + community map
 engram report                     # REPORT.md audit (provenance stats, bridges)
@@ -66,6 +68,30 @@ Architectural differences:
 | `import helper; helper.transform()` | unresolved (documented gap) | resolved `EXTRACTED` via per-file import tables |
 | docs/papers | need an LLM or agent subagents | deterministic section/link/symbol extraction |
 | install | ~30 tree-sitter grammar wheels required | zero deps; one optional wheel |
+
+## The intent layer
+
+Code records *what* the system does. The *why* — intent, traps, hidden
+coupling, ownership — is recorded elsewhere, and engram mines it
+deterministically (zero LLM) from git history and comments:
+
+- **commit messages** become searchable history chunks; questions containing
+  why/when/who/changed automatically boost them (and demote them for plain
+  "how does X work" questions)
+- **co-change edges**: files that repeatedly change together *with no
+  structural edge* — the secret dependency senior engineers warn you about —
+  become `co_changes` edges (`INFERRED`, support-scored; a correlation is
+  never presented as an extracted fact)
+- **trap scores**: fix-density per file (`9 fixes / 16 commits = 0.56`)
+  annotates query results, so the model knows which code bites
+- **ownership**: top committers per file — "ask Safi about this"
+- **cautions**: `HACK`/`FIXME`/`DO NOT`/`INVARIANT` comments become
+  first-class caution chunks attached to the enclosing symbol and surfaced
+  in every relevant query
+
+`engram why <symbol>` combines all of it with a line-precise `git log -L`
+of exactly that symbol's range. Not a git repo? Everything degrades
+gracefully to the structural graph.
 
 ## How it works
 

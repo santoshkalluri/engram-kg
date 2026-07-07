@@ -51,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("build", help="build or incrementally update the graph")
     p.add_argument("path", nargs="?", default=".")
+    p.add_argument("--no-git", action="store_true",
+                   help="skip the git intent layer (history/co-change mining)")
 
     p = sub.add_parser("query", help="ask a question")
     p.add_argument("question")
@@ -59,6 +61,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top", type=int, default=25, help="PPR nodes to consider")
 
     p = sub.add_parser("explain", help="explain one entity")
+    p.add_argument("name")
+
+    p = sub.add_parser("why", help="intent & history of one symbol: line-precise "
+                                   "git log, trap score, hidden coupling, cautions")
     p.add_argument("name")
 
     p = sub.add_parser("path", help="shortest path between two entities")
@@ -96,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"path not found: {root}", file=sys.stderr)
             return 1
         db = Path(args.db) if args.db else default_db_path(root)
-        stats = build(root, db, progress=print)
+        stats = build(root, db, progress=print, use_git=not args.no_git)
         print(stats.summary())
         print(f"db: {db}")
         return 0
@@ -124,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "explain":
         from .retrieve import Retriever
         print(Retriever(store).explain(args.name))
+    elif args.cmd == "why":
+        from .retrieve import Retriever
+        print(Retriever(store).why(args.name))
     elif args.cmd == "path":
         from .retrieve import Retriever
         print(Retriever(store).path(args.a, args.b))

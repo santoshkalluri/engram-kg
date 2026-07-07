@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS chunks (
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
   line_start INTEGER NOT NULL,
   line_end INTEGER NOT NULL,
-  text TEXT NOT NULL
+  text TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'code'   -- code | doc | history | caution
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_node ON chunks(node_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
@@ -128,6 +129,7 @@ class ChunkRec:
     line_start: int
     line_end: int
     text: str
+    kind: str = "code"
 
 
 class Store:
@@ -254,8 +256,9 @@ class Store:
                 continue
             nid = self.node_id(c.node_key) if c.node_key else None
             cur = self.conn.execute(
-                "INSERT INTO chunks(node_id, file_id, line_start, line_end, text) VALUES(?,?,?,?,?)",
-                (nid, fid, c.line_start, c.line_end, c.text))
+                "INSERT INTO chunks(node_id, file_id, line_start, line_end, text, kind) "
+                "VALUES(?,?,?,?,?,?)",
+                (nid, fid, c.line_start, c.line_end, c.text, c.kind))
             cid = cur.lastrowid
             self.conn.execute(
                 "INSERT INTO chunk_fts(rowid, text, tokens) VALUES(?,?,?)",
@@ -278,6 +281,14 @@ class Store:
     def all_rawrefs(self) -> list[tuple[str, dict]]:
         return [(r["kind"], json.loads(r["data"])) for r in self.conn.execute(
             "SELECT kind, data FROM rawrefs")]
+
+    def delete_chunks_by_kind(self, kind: str) -> None:
+        ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM chunks WHERE kind=?", (kind,))]
+        for cid in ids:
+            self.conn.execute("DELETE FROM chunk_fts WHERE rowid=?", (cid,))
+        self.conn.execute("DELETE FROM chunks WHERE kind=?", (kind,))
+        self.conn.commit()
 
     def delete_edges_by_relation(self, relations: list[str]) -> None:
         q = ",".join("?" * len(relations))

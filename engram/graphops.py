@@ -23,6 +23,7 @@ RELATION_WEIGHTS = {
     "links": 0.7,
     "similar": 0.55,
     "defines": 0.9,
+    "co_changes": 0.5,
 }
 
 

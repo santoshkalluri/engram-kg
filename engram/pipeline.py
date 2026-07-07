@@ -13,7 +13,9 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .cautions import extract_cautions
 from .extractors import extract_file
+from .gitmine import mine
 from .graphops import Graph
 from .community import detect_and_store
 from .linker import Linker
@@ -33,6 +35,7 @@ class BuildStats:
     chunks: int = 0
     communities: int = 0
     link_stats: dict = dataclasses.field(default_factory=dict)
+    git_stats: dict = dataclasses.field(default_factory=dict)
     seconds: float = 0.0
 
     def summary(self) -> str:
@@ -43,6 +46,8 @@ class BuildStats:
             f"graph: {self.nodes} nodes, {self.edges} edges, {self.chunks} chunks, "
             f"{self.communities} communities",
             "links: " + ", ".join(f"{k}={v}" for k, v in sorted(self.link_stats.items())),
+            ("intent: " + ", ".join(f"{k}={v}" for k, v in sorted(self.git_stats.items()))
+             if self.git_stats else "intent: no git history"),
             f"took {self.seconds:.1f}s",
         ]
         return "\n".join(lines)
@@ -53,7 +58,7 @@ def default_db_path(root: Path) -> Path:
 
 
 def build(root: Path, db_path: Path | None = None,
-          progress=None) -> BuildStats:
+          progress=None, use_git: bool = True) -> BuildStats:
     t0 = time.time()
     root = root.resolve()
     store = Store(db_path or default_db_path(root))
@@ -80,6 +85,8 @@ def build(root: Path, db_path: Path | None = None,
         store.upsert_file(f.rel, f.lang, f.kind, digest, f.mtime, f.size)
         text = read_text(f.path)
         ex = extract_file(f.path, f.rel, f.lang, f.kind, text)
+        if f.kind == "code":
+            ex.chunks.extend(extract_cautions(f.rel, text, ex.nodes))
         store.insert_nodes(ex.nodes)
         store.insert_edges(ex.edges)
         store.insert_chunks(ex.chunks)
@@ -96,6 +103,10 @@ def build(root: Path, db_path: Path | None = None,
         if progress:
             progress("  linking cross-file references...")
         stats.link_stats = Linker(store).resolve()
+        if use_git:
+            if progress:
+                progress("  mining git history (intent layer)...")
+            stats.git_stats = mine(store, root)
         if progress:
             progress("  detecting communities...")
         graph = Graph(store)
