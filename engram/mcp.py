@@ -55,6 +55,23 @@ _TOOLS = [
         },
     },
     {
+        "name": "engram_impact",
+        "description": "Blast radius of changing a symbol: tests witnessed "
+                       "reaching it (will-fail vs shielded tiers), reverse "
+                       "dependency closure, entry points hit, hidden "
+                       "co-change coupling, trap-score cautions. Use before "
+                       "modifying anything.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "depth": {"type": "integer",
+                          "description": "closure depth (default 3)"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
         "name": "engram_path",
         "description": "Weighted shortest path between two named entities.",
         "inputSchema": {
@@ -106,6 +123,10 @@ class McpServer:
             return r.explain(args["name"])
         if name == "engram_why":
             return r.why(args["name"])
+        if name == "engram_impact":
+            from .impact import impact
+            return impact(r.store, r.graph, args["name"],
+                          depth=int(args.get("depth", 3)))
         if name == "engram_path":
             return r.path(args["a"], args["b"])
         if name == "engram_overview":

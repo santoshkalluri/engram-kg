@@ -103,8 +103,27 @@ def impact(store: Store, graph: Graph, name: str, depth: int = 3,
         nid = row["id"]
     else:
         rows = store.conn.execute(
-            "SELECT id FROM nodes WHERE name = ? LIMIT 2", (name,)).fetchall()
-        if len(rows) == 1:
+            "SELECT id, kind FROM nodes WHERE name = ? "
+            "ORDER BY CASE WHEN kind IN ('class','function','method',"
+            "'constant','struct','contract','module') THEN 0 "
+            "WHEN kind IN ('external','envvar') THEN 2 ELSE 1 END "
+            "LIMIT 6", (name,)).fetchall()
+        # code definitions > docs/sections > ext::/env:: boundary stubs
+        code = [r for r in rows if r["kind"] in
+                ("class", "function", "method", "constant", "struct",
+                 "contract", "module")]
+        real = [r for r in rows if r["kind"] not in ("external", "envvar")]
+        if len(code) == 1:
+            nid = code[0]["id"]
+        elif len(code) > 1:
+            # same-named code nodes (vendored/example copies): the real
+            # definition is the most-connected one
+            nid = max((c["id"] for c in code), key=lambda i: store.conn.execute(
+                "SELECT COUNT(*) FROM edges WHERE src=? OR dst=?",
+                (i, i)).fetchone()[0])
+        elif not code and len(real) == 1:
+            nid = real[0]["id"]
+        elif not real and len(rows) == 1:
             nid = rows[0]["id"]
     if nid is None:
         nid = retr._best_node(name)
