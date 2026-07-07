@@ -1,0 +1,118 @@
+"""Self-audit: the map reports where the map is blank.
+
+"No blind spots" is only achievable if the system can enumerate its own —
+what it extracted at reduced fidelity, what it could not see into, which
+references it could not resolve, and how much of the code has never been
+observed running. Everything here is computed from the store's own honest
+accounting; nothing is estimated.
+"""
+
+from __future__ import annotations
+
+import json
+
+from .store import Store
+
+
+def _meta_json(store: Store, key: str) -> dict:
+    raw = store.get_meta(key)
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def generate(store: Store) -> str:
+    out = ["# blindspots (self-audit)", ""]
+
+    # -- extraction fidelity ----------------------------------------------------
+    fidelity = _meta_json(store, "fidelity")
+    langs = store.conn.execute(
+        "SELECT lang, COUNT(*) c FROM files GROUP BY lang ORDER BY c DESC").fetchall()
+    out.append("extraction fidelity by language:")
+    reduced = []
+    for r in langs:
+        f = fidelity.get(r["lang"], "unknown")
+        flag = ""
+        if f == "regex":
+            flag = "  <- REDUCED (regex floor; install engram[treesitter] for real AST)"
+            reduced.append(r["lang"])
+        out.append(f"  {r['lang']}: {r['c']} files via {f}{flag}")
+
+    # -- opaque files -------------------------------------------------------------
+    opaque = store.conn.execute(
+        "SELECT f.path FROM files f WHERE f.kind='code' AND "
+        "(SELECT COUNT(*) FROM nodes n WHERE n.file_id=f.id) <= 1 "
+        "ORDER BY f.path").fetchall()
+    if opaque:
+        out.append(f"\nopaque code files (no symbols extracted): {len(opaque)}")
+        out.extend(f"  {r['path']}" for r in opaque[:10])
+        if len(opaque) > 10:
+            out.append(f"  ... and {len(opaque) - 10} more")
+
+    # -- unresolved references ------------------------------------------------------
+    link = _meta_json(store, "link_report")
+    if link:
+        resolved = link.get("calls_resolved", 0)
+        ambiguous = link.get("calls_ambiguous", 0)
+        external = link.get("calls_external", 0)
+        unresolved = (link.get("calls_unresolved", 0)
+                      + link.get("calls_dropped_too_many", 0))
+        skipped = link.get("calls_skipped_common", 0)
+        # rate over calls that could ever resolve inside the corpus
+        internal_total = resolved + ambiguous + unresolved + skipped
+        out.append("\ncross-file reference resolution:")
+        if internal_total:
+            out.append(f"  calls: {resolved} resolved, {ambiguous} ambiguous "
+                       f"(kept as AMBIGUOUS edges), {external} into external "
+                       f"packages/stdlib, {unresolved} unresolved, "
+                       f"{skipped} skipped as too-common names "
+                       f"— {100 * resolved / internal_total:.0f}% internal resolution rate")
+        out.append(f"  imports: {link.get('imports_internal', 0)} internal, "
+                   f"{link.get('imports_external', 0)} external packages, "
+                   f"{link.get('imports_unresolved', 0)} unresolved")
+
+    # -- runtime coverage --------------------------------------------------------------
+    fn_total = store.conn.execute(
+        "SELECT COUNT(*) c FROM nodes WHERE kind IN ('function', 'method')"
+    ).fetchone()["c"]
+    fn_observed = store.conn.execute(
+        "SELECT COUNT(*) c FROM nodes WHERE kind IN ('function', 'method') "
+        "AND meta LIKE '%observed_calls%'").fetchone()["c"]
+    if fn_total:
+        pct = 100 * fn_observed / fn_total
+        out.append(f"\nruntime coverage: {fn_observed}/{fn_total} functions "
+                   f"({pct:.0f}%) observed in real execution")
+        if pct < 50:
+            out.append("  most code has never been watched running — "
+                       "run `engram observe -- <your tests>`")
+
+    # -- intent coverage -----------------------------------------------------------------
+    has_git = store.conn.execute(
+        "SELECT COUNT(*) c FROM chunks WHERE kind='history'").fetchone()["c"]
+    if not has_git:
+        out.append("\nintent coverage: no git history mined "
+                   "(not a repo, or built with --no-git) — the WHY layer is dark")
+    n_notes = store.conn.execute(
+        "SELECT COUNT(*) c FROM chunks WHERE kind IN ('note', 'correction')"
+    ).fetchone()["c"]
+    if not n_notes:
+        out.append("\nexperience coverage: no notes or corrections recorded yet — "
+                   "tribal knowledge is not being captured (engram note / feedback)")
+
+    # -- scan skips -----------------------------------------------------------------------
+    scan = _meta_json(store, "scan_report")
+    skips = []
+    if scan.get("skipped_sensitive"):
+        skips.append(f"{scan['skipped_sensitive']} sensitive files (by policy)")
+    if scan.get("skipped_large"):
+        skips.append(f"{scan['skipped_large']} oversized files")
+    if skips:
+        out.append("\nnot indexed: " + ", ".join(skips))
+
+    amb = store.conn.execute(
+        "SELECT COUNT(*) c FROM edges WHERE confidence='AMBIGUOUS'").fetchone()["c"]
+    out.append(f"\nedges carrying visible uncertainty (AMBIGUOUS): {amb}")
+    out.append("\neverything above is measured, not estimated; "
+               "shrink the list and the graph sees more.")
+    return "\n".join(out)

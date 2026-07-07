@@ -14,11 +14,15 @@ Confidence policy
 
 from __future__ import annotations
 
+import json
 import posixpath
+import sys
 from collections import defaultdict
 
 from .ids import normalize
-from .store import EdgeRec, Store
+from .store import EdgeRec, NodeRec, Store
+
+_STDLIB = getattr(sys, "stdlib_module_names", frozenset())
 
 _COMMON_NAMES = {
     "main", "init", "new", "run", "start", "stop", "setup", "test", "get",
@@ -107,21 +111,25 @@ class Linker:
                                     "references", "similar"])
         edges: list[EdgeRec] = []
         stats: dict[str, int] = defaultdict(int)
+        self.report: dict[str, int] = defaultdict(int)   # honest accounting
+        self.ext_nodes: dict[str, NodeRec] = {}
 
         for kind, d in s.all_rawrefs():
+            got: list[EdgeRec] = []
             if kind == "import":
-                e = self._resolve_import(d)
+                got = self._resolve_import(d)
             elif kind == "call":
-                e = self._resolve_call(d)
+                got = self._resolve_call(d)
             elif kind == "link":
                 e = self._resolve_link(d)
-            else:
-                e = None
-            if e is not None:
+                got = [e] if e else []
+            for e in got:
                 edges.append(e)
                 stats[e.relation] += 1
 
         edges.extend(self._similarity_edges(stats))
+        if self.ext_nodes:
+            s.insert_nodes(list(self.ext_nodes.values()))
         # dedupe on (src, dst, relation), keep highest confidence
         best: dict[tuple[str, str, str], EdgeRec] = {}
         for e in edges:
@@ -129,9 +137,10 @@ class Linker:
             if k not in best or e.score > best[k].score:
                 best[k] = e
         s.insert_edges(list(best.values()))
+        s.set_meta("link_report", json.dumps(dict(self.report)))
         return dict(stats)
 
-    def _resolve_import(self, d: dict) -> EdgeRec | None:
+    def _resolve_import(self, d: dict) -> list[EdgeRec]:
         src_file, module = d["file"], d["module"]
         lang = "python" if src_file.endswith((".py", ".pyi")) else None
         target: str | None = None
@@ -145,9 +154,45 @@ class Linker:
         else:
             target = self._resolve_pathish(module, src_file)
         if target and target != src_file and target in self.file_keys:
-            return EdgeRec(src_file, target, "imports", "EXTRACTED", 1.0, 1.0,
-                           src_file, d.get("line", 0))
-        return None
+            self.report["imports_internal"] += 1
+            return [EdgeRec(src_file, target, "imports", "EXTRACTED", 1.0, 1.0,
+                            src_file, d.get("line", 0))]
+        return self._external_import(src_file, module, d)
+
+    def _external_import(self, src_file: str, module: str, d: dict) -> list[EdgeRec]:
+        """Unresolved import -> the system boundary: an external package node.
+        The import statement is literal source, so the edge is EXTRACTED."""
+        pkg: str | None = None
+        if src_file.endswith((".py", ".pyi")):
+            if not d.get("relative_level") and module:
+                top = module.split(".")[0]
+                if top and top not in _STDLIB:
+                    pkg = top
+        elif src_file.endswith((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts")):
+            if module and not module.startswith((".", "/")):
+                parts = module.split("/")
+                pkg = "/".join(parts[:2]) if module.startswith("@") else parts[0]
+        elif src_file.endswith(".rb"):
+            if module and not module.startswith("."):
+                pkg = module.split("/")[0]
+        elif src_file.endswith(".rs"):
+            top = module.split("::")[0]
+            if top and top not in ("crate", "self", "super", "std", "core", "alloc"):
+                pkg = top
+        elif src_file.endswith(".go"):
+            if "." in module.split("/")[0]:      # domain-style import path
+                pkg = module
+        if not pkg:
+            self.report["imports_unresolved"] += 1
+            return []
+        self.report["imports_external"] += 1
+        key = f"ext::{pkg}"
+        if key not in self.ext_nodes:
+            self.ext_nodes[key] = NodeRec(key, pkg, "external", None, None, None,
+                                          None, None, {"boundary": "dependency"})
+            self.node_keys[key] = -1  # placeholder; real id assigned on insert
+        return [EdgeRec(src_file, key, "imports", "EXTRACTED", 1.0, 1.0,
+                        src_file, d.get("line", 0))]
 
     def _resolve_pathish(self, spec: str, from_file: str) -> str | None:
         """Resolve JS/C/ruby-style path imports and lone stems to a corpus file."""
@@ -169,13 +214,14 @@ class Linker:
                 return same_dir[0]
         return None
 
-    def _resolve_call(self, d: dict) -> EdgeRec | None:
+    def _resolve_call(self, d: dict) -> list[EdgeRec]:
         caller, name = d["caller_key"], d["name"]
         src_file, line = d.get("file", ""), d.get("line", 0)
         module, cls = d.get("module"), d.get("cls")
 
         if cls == "__inherits__":
-            return self._resolve_inherit(d)
+            e = self._resolve_inherit(d)
+            return [e] if e else []
 
         if module:
             # import-guided: helper.transform() / from pkg import f; f()
@@ -183,9 +229,11 @@ class Linker:
             if target_file:
                 tkey = self._find_symbol(target_file, name)
                 if tkey and tkey != caller:
-                    return EdgeRec(caller, tkey, "calls", "EXTRACTED", 1.0, 1.0,
-                                   src_file, line)
-                return None
+                    self.report["calls_resolved"] += 1
+                    return [EdgeRec(caller, tkey, "calls", "EXTRACTED", 1.0, 1.0,
+                                    src_file, line)]
+                self.report["calls_unresolved"] += 1
+                return []
             # module might be "pkg.mod.Class" from `from pkg.mod import Class`
             parts = module.lstrip(".").rsplit(".", 1)
             if len(parts) == 2:
@@ -194,40 +242,69 @@ class Linker:
                 if target_file:
                     tkey = self._find_symbol(target_file, f"{parts[1]}.{name}")
                     if tkey and tkey != caller:
-                        return EdgeRec(caller, tkey, "calls", "EXTRACTED", 1.0, 1.0,
-                                       src_file, line)
-            return None
+                        self.report["calls_resolved"] += 1
+                        return [EdgeRec(caller, tkey, "calls", "EXTRACTED", 1.0, 1.0,
+                                        src_file, line)]
+            # not in the corpus: a boundary crossing, not a failure
+            top = module.lstrip(".").split(".")[0]
+            if not module.startswith(".") and (top in _STDLIB
+                                               or f"ext::{top}" in self.ext_nodes
+                                               or f"ext::{top}" in self.node_keys):
+                self.report["calls_external"] += 1
+            else:
+                self.report["calls_unresolved"] += 1
+            return []
 
         if cls:
             # self.method() or typed receiver: same file first, then unique class
             key = f"{src_file}::{cls}.{name}"
             if key in self.node_keys and key != caller:
-                return EdgeRec(caller, key, "calls", "EXTRACTED", 1.0, 1.0, src_file, line)
+                self.report["calls_resolved"] += 1
+                return [EdgeRec(caller, key, "calls", "EXTRACTED", 1.0, 1.0,
+                                src_file, line)]
             classes = self.by_class.get(cls, [])
             if len(classes) == 1:
                 ckey = classes[0]
                 mkey = f"{ckey}.{name}"
                 if mkey in self.node_keys and mkey != caller:
-                    return EdgeRec(caller, mkey, "calls", "INFERRED", 0.8, 0.8,
-                                   src_file, line)
-            return None
+                    self.report["calls_resolved"] += 1
+                    return [EdgeRec(caller, mkey, "calls", "INFERRED", 0.8, 0.8,
+                                    src_file, line)]
+            self.report["calls_unresolved"] += 1
+            return []
 
         # bare name: local file first (EXTRACTED), then unique global (INFERRED)
         local = f"{src_file}::{name}"
         if local in self.node_keys and local != caller:
-            return EdgeRec(caller, local, "calls", "EXTRACTED", 1.0, 1.0, src_file, line)
+            self.report["calls_resolved"] += 1
+            return [EdgeRec(caller, local, "calls", "EXTRACTED", 1.0, 1.0,
+                            src_file, line)]
         if name in _COMMON_NAMES or len(name) < 3:
-            return None
+            self.report["calls_skipped_common"] += 1
+            return []
         cands = [k for k in self.by_name.get(name, ())
                  if self.kind_of.get(k) in ("function", "class") and k != caller]
         if len(cands) == 1:
-            return EdgeRec(caller, cands[0], "calls", "INFERRED", 0.8, 0.8, src_file, line)
+            self.report["calls_resolved"] += 1
+            return [EdgeRec(caller, cands[0], "calls", "INFERRED", 0.8, 0.8,
+                            src_file, line)]
         if 2 <= len(cands) <= 4:
             src_dir = posixpath.dirname(src_file)
             near = [k for k in cands if posixpath.dirname(k.split("::")[0]) == src_dir]
             if len(near) == 1:
-                return EdgeRec(caller, near[0], "calls", "INFERRED", 0.6, 0.6, src_file, line)
-        return None  # ambiguous: bail, never guess
+                self.report["calls_resolved"] += 1
+                return [EdgeRec(caller, near[0], "calls", "INFERRED", 0.6, 0.6,
+                                src_file, line)]
+            # can't pick a winner: emit the candidates as AMBIGUOUS instead of
+            # silently dropping — visible uncertainty beats a blind spot
+            self.report["calls_ambiguous"] += 1
+            return [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.25, 0.25,
+                            src_file, line) for k in sorted(cands)[:3]]
+        if cands:
+            self.report["calls_dropped_too_many"] += 1
+        else:
+            self.report["calls_unresolved"] += 1
+        return []
 
     def _resolve_inherit(self, d: dict) -> EdgeRec | None:
         child, name = d["caller_key"], d["name"]

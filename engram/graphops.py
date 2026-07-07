@@ -24,6 +24,7 @@ RELATION_WEIGHTS = {
     "similar": 0.55,
     "defines": 0.9,
     "co_changes": 0.5,
+    "reads_env": 0.6,
 }
 
 

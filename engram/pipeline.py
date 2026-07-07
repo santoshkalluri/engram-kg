@@ -13,8 +13,9 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .boundary import scan_boundary
 from .cautions import extract_cautions
-from .extractors import extract_file
+from .extractors import extract_file, treesitter
 from .gitmine import mine
 from .graphops import Graph
 from .community import detect_and_store
@@ -87,6 +88,9 @@ def build(root: Path, db_path: Path | None = None,
         ex = extract_file(f.path, f.rel, f.lang, f.kind, text)
         if f.kind == "code":
             ex.chunks.extend(extract_cautions(f.rel, text, ex.nodes))
+            bnodes, bedges = scan_boundary(f.rel, text, f.lang, ex.nodes)
+            ex.nodes.extend(bnodes)
+            ex.edges.extend(bedges)
         store.insert_nodes(ex.nodes)
         store.insert_edges(ex.edges)
         store.insert_chunks(ex.chunks)
@@ -119,6 +123,22 @@ def build(root: Path, db_path: Path | None = None,
     stats.nodes = store.node_count()
     stats.edges = store.edge_count()
     stats.chunks = store.conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"]
+    # record extraction fidelity + scan skips for the blindspots self-audit
+    fidelity: dict[str, str] = {}
+    for f in res.files:
+        if f.lang == "python":
+            fidelity[f.lang] = "ast"
+        elif f.kind != "code":
+            fidelity[f.lang] = "structural"
+        elif treesitter.AVAILABLE and f.lang in treesitter._LANGS:
+            fidelity[f.lang] = "tree-sitter"
+        else:
+            fidelity[f.lang] = "regex"
+    import json as _json
+    store.set_meta("fidelity", _json.dumps(fidelity))
+    store.set_meta("scan_report", _json.dumps(
+        {"skipped_sensitive": res.skipped_sensitive,
+         "skipped_large": res.skipped_large}))
     store.set_meta("engram_version", __version__)
     store.set_meta("root", str(root))
     store.touch_build_stamp()

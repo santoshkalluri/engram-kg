@@ -104,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("lessons", help="distilled experience: corrections, notes, "
                                    "preferred entry points, dead ends")
 
+    sub.add_parser("blindspots", help="self-audit: extraction fidelity, opaque "
+                                      "files, unresolved refs, runtime coverage")
+
     sub.add_parser("serve", help="MCP stdio server")
 
     p = sub.add_parser("watch", help="poll for changes and rebuild")
@@ -172,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "lessons":
         from .memory import lessons
         print(lessons(store))
+    elif args.cmd == "blindspots":
+        from .blindspots import generate
+        print(generate(store))
     elif args.cmd == "observe":
         from .observe import observe
         cmd = [c for c in args.command if c != "--"]

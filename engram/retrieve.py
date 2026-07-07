@@ -437,6 +437,26 @@ class Retriever:
                 "ORDER BY size DESC LIMIT 12"):
             lines.append(f"  [{row['id']}] {row['label']} — {row['size']} nodes, "
                          f"cohesion {row['cohesion']:.3f}: {row['summary']}")
+
+        from .boundary import entrypoints
+        eps = entrypoints(s)
+        if eps:
+            lines.append("\nENTRY POINTS (where execution comes in):")
+            lines.extend(f"  {key}  [{desc}]" for key, desc in eps[:12])
+        ext = s.conn.execute(
+            "SELECT n.name, COUNT(e.id) deg FROM nodes n "
+            "LEFT JOIN edges e ON e.dst=n.id WHERE n.kind='external' "
+            "GROUP BY n.id ORDER BY deg DESC LIMIT 12").fetchall()
+        if ext:
+            lines.append("\nEXTERNAL DEPENDENCIES (system boundary):")
+            lines.append("  " + ", ".join(f"{r['name']} ({r['deg']})" for r in ext))
+        env = s.conn.execute(
+            "SELECT n.name, COUNT(e.id) deg FROM nodes n "
+            "LEFT JOIN edges e ON e.dst=n.id WHERE n.kind='envvar' "
+            "GROUP BY n.id ORDER BY deg DESC LIMIT 12").fetchall()
+        if env:
+            lines.append("\nENVIRONMENT VARIABLES read by the code:")
+            lines.append("  " + ", ".join(f"{r['name']} ({r['deg']})" for r in env))
         return "\n".join(lines)
 
     def explain(self, name: str) -> str:

@@ -32,6 +32,7 @@ engram viz                        # self-contained interactive graph.html
 engram export json|graphml|cypher|dot
 engram observe -- pytest -q       # run anything under the tracer; observed calls
                                   #   flow back into the graph as OBSERVED edges
+engram blindspots                 # self-audit: what the graph does NOT see
 engram serve                      # MCP stdio server (engram_query/explain/path/overview)
 engram watch ~/my-project         # poll + incremental rebuild
 ```
@@ -134,6 +135,25 @@ things. Agents get the same powers over MCP (`engram_note`,
 `engram_lessons`) — an agent that discovers something the code doesn't say
 can write it down for the next session, which is exactly how humans
 accumulate tribal knowledge.
+
+## The boundary + the self-audit
+
+A codebase is not understood until its edges to the world are mapped, and
+"no blind spots" is only honest if the blind spots are enumerable:
+
+- **external dependencies** become `ext::<package>` nodes (stdlib excluded),
+  **environment variables** become `env::<NAME>` nodes wired to the exact
+  symbol that reads them, and **entry points** (`__main__` guards, HTTP route
+  decorators) are marked — `engram overview` shows all three, so orientation
+  starts at the system boundary
+- ambiguous call resolution now emits **AMBIGUOUS candidate edges** instead
+  of silently dropping — visible uncertainty beats an invisible gap
+- **`engram blindspots`** is the map auditing itself: extraction fidelity per
+  language (which files got real AST vs the regex floor), opaque files with
+  no extractable symbols, cross-file resolution rates with external calls
+  accounted separately, % of functions never observed at runtime, whether
+  the intent and experience layers are dark. Everything measured, nothing
+  estimated — each line is an instruction for making the graph see more.
 
 ## How it works
 
