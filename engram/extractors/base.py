@@ -22,6 +22,8 @@ class RawCall:
     cls: str | None = None          # receiver class name if statically known
     file: str = ""
     line: int = 0
+    guarded: bool = False           # call site sits inside a try: body — the
+                                    # callee's failure may not propagate
 
 
 @dataclass

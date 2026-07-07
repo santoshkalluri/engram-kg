@@ -8,8 +8,12 @@ normalization, damping 0.85, and convergence-checked power iteration.
 
 from __future__ import annotations
 
+import json
 import heapq
 import math
+import struct
+import time
+from array import array
 from collections import defaultdict
 
 from .store import Store
@@ -27,13 +31,23 @@ RELATION_WEIGHTS = {
     "reads_env": 0.6,
 }
 
+_CACHE_KEY = "weighted-undirected-v1"
+_CACHE_MAGIC = b"EGA1"
+
 
 class Graph:
     """Weighted undirected adjacency built once per process from the store."""
 
     def __init__(self, store: Store):
+        started = time.perf_counter()
+        self.n_nodes = store.node_count()
         self.adj: dict[int, list[tuple[int, float]]] = defaultdict(list)
         self.relations: dict[tuple[int, int], list[tuple[str, str, float]]] = defaultdict(list)
+        stamp = self._cache_stamp(store)
+        payload = store.graph_cache_payload(_CACHE_KEY, stamp)
+        if payload and self._load_cache(payload):
+            self._record_load_meta(store, started, cache_hit=True)
+            return
         w_acc: dict[tuple[int, int], float] = defaultdict(float)
         for r in store.all_edges():
             w = RELATION_WEIGHTS.get(r["relation"], 0.5) * max(0.05, min(r["score"], 1.0))
@@ -44,9 +58,91 @@ class Graph:
         for (a, b), w in w_acc.items():
             self.adj[a].append((b, w))
             self.adj[b].append((a, w))
-        self.wdeg: dict[int, float] = {
-            n: sum(w for _m, w in nbrs) for n, nbrs in self.adj.items()}
-        self.n_nodes = store.node_count()
+        self._finish_adjacency()
+        store.set_graph_cache_payload(_CACHE_KEY, stamp, self._dump_cache(w_acc))
+        self._record_load_meta(store, started, cache_hit=False)
+
+    def _cache_stamp(self, store: Store) -> str:
+        return "|".join([
+            store.get_meta("last_build", "") or "",
+            str(store.node_count()),
+            str(store.edge_count()),
+        ])
+
+    def _finish_adjacency(self) -> None:
+        for nbrs in self.adj.values():
+            nbrs.sort(key=lambda t: t[0])
+        self.wdeg = {n: sum(w for _m, w in nbrs) for n, nbrs in self.adj.items()}
+
+    def _record_load_meta(self, store: Store, started: float, cache_hit: bool) -> None:
+        setter = getattr(store, "set_meta", None)
+        if setter is None:
+            return
+        try:
+            setter("graph_load_ms", f"{(time.perf_counter() - started) * 1000.0:.3f}")
+            setter("graph_cache_hit", "1" if cache_hit else "0")
+        except Exception:
+            pass
+
+    def _dump_cache(self, w_acc: dict[tuple[int, int], float]) -> bytes:
+        pairs = array("Q")
+        weights = array("d")
+        for (a, b), w in sorted(w_acc.items()):
+            pairs.extend((a, b))
+            weights.append(w)
+        rels = [
+            [a, b, rel, conf, sc]
+            for (a, b), facts in sorted(self.relations.items())
+            for rel, conf, sc in facts
+        ]
+        header = json.dumps({
+            "n_nodes": self.n_nodes,
+            "edges": len(weights),
+            "pairs_bytes": len(pairs) * pairs.itemsize,
+            "weights_bytes": len(weights) * weights.itemsize,
+            "relations": rels,
+        }, separators=(",", ":")).encode("utf-8")
+        return (
+            _CACHE_MAGIC
+            + struct.pack(">I", len(header))
+            + header
+            + pairs.tobytes()
+            + weights.tobytes()
+        )
+
+    def _load_cache(self, payload: bytes) -> bool:
+        try:
+            if not payload.startswith(_CACHE_MAGIC):
+                return False
+            header_len = struct.unpack(">I", payload[len(_CACHE_MAGIC):len(_CACHE_MAGIC) + 4])[0]
+            pos = len(_CACHE_MAGIC) + 4
+            header = json.loads(payload[pos:pos + header_len].decode("utf-8"))
+            pos += header_len
+            pairs_bytes = int(header["pairs_bytes"])
+            weights_bytes = int(header["weights_bytes"])
+            pairs = array("Q")
+            pairs.frombytes(payload[pos:pos + pairs_bytes])
+            pos += pairs_bytes
+            weights = array("d")
+            weights.frombytes(payload[pos:pos + weights_bytes])
+            if len(pairs) != len(weights) * 2:
+                return False
+            self.n_nodes = int(header.get("n_nodes", self.n_nodes))
+            self.adj.clear()
+            self.relations.clear()
+            for i, w in enumerate(weights):
+                a = int(pairs[i * 2])
+                b = int(pairs[i * 2 + 1])
+                self.adj[a].append((b, float(w)))
+                self.adj[b].append((a, float(w)))
+            for a, b, rel, conf, sc in header.get("relations", []):
+                self.relations[(int(a), int(b))].append((str(rel), str(conf), float(sc)))
+            self._finish_adjacency()
+            return True
+        except (KeyError, TypeError, ValueError, struct.error, json.JSONDecodeError):
+            self.adj.clear()
+            self.relations.clear()
+            return False
 
     def degree(self, node: int) -> int:
         return len(self.adj.get(node, ()))
@@ -55,8 +151,8 @@ class Graph:
         """Graph-native IDF: rare nodes carry more seed mass (HippoRAG)."""
         return 1.0 / (1.0 + math.log1p(len(self.adj.get(node, ()))))
 
-    def ppr(self, seeds: dict[int, float], damping: float = 0.85,
-            max_iter: int = 40, tol: float = 1.0e-8) -> dict[int, float]:
+    def ppr_power(self, seeds: dict[int, float], damping: float = 0.85,
+                  max_iter: int = 40, tol: float = 1.0e-8) -> dict[int, float]:
         """Personalized PageRank via power iteration. seeds: node -> mass."""
         total = sum(seeds.values())
         if total <= 0:
@@ -85,6 +181,68 @@ class Graph:
             if delta < tol:
                 break
         return rank
+
+    def ppr_push(self, seeds: dict[int, float], damping: float = 0.85,
+                 epsilon: float = 1.0e-6, max_pushes: int = 200_000) -> dict[int, float]:
+        """Approximate Personalized PageRank via local residual push.
+
+        This keeps query-time work proportional to the neighborhood touched by
+        the seed set instead of the whole graph. Returned mass is normalized so
+        callers can rank it the same way as power-iteration PPR.
+        """
+        total = sum(seeds.values())
+        if total <= 0:
+            return {}
+        alpha = 1.0 - damping
+        residual: dict[int, float] = defaultdict(float)
+        reserve: dict[int, float] = defaultdict(float)
+        for n, v in seeds.items():
+            if v > 0:
+                residual[n] += v / total
+
+        def threshold(node: int) -> float:
+            return epsilon * max(self.wdeg.get(node, 1.0), 1.0)
+
+        pq: list[tuple[float, int]] = []
+        for n, v in residual.items():
+            heapq.heappush(pq, (-(v / max(self.wdeg.get(n, 1.0), 1.0)), n))
+
+        pushes = 0
+        while pq and pushes < max_pushes:
+            _priority, n = heapq.heappop(pq)
+            rn = residual.get(n, 0.0)
+            if rn <= threshold(n):
+                continue
+            residual[n] = 0.0
+            nbrs = self.adj.get(n)
+            if not nbrs:
+                reserve[n] += rn
+                continue
+            reserve[n] += alpha * rn
+            wd = self.wdeg[n]
+            spread = damping * rn
+            for m, w in nbrs:
+                add = spread * (w / wd)
+                residual[m] += add
+                if residual[m] > threshold(m):
+                    heapq.heappush(pq, (-(residual[m] / max(self.wdeg.get(m, 1.0), 1.0)), m))
+            pushes += 1
+
+        # Remaining residual is below the requested precision (or the push cap).
+        # Fold it in before normalization so callers do not see lost mass.
+        for n, v in residual.items():
+            if v > 0:
+                reserve[n] += v
+        norm = sum(reserve.values())
+        if norm <= 0:
+            return {}
+        return {n: v / norm for n, v in reserve.items() if v > 0}
+
+    def ppr(self, seeds: dict[int, float], damping: float = 0.85,
+            max_iter: int = 40, tol: float = 1.0e-8) -> dict[int, float]:
+        """Personalized PageRank using local-push approximation for scale."""
+        return self.ppr_push(seeds, damping=damping, epsilon=max(tol, 1.0e-6),
+                             max_pushes=max(1_000, max_iter * 5_000))
 
     def shortest_path(self, src: int, dst: int) -> list[int] | None:
         """Dijkstra on 1/weight lengths — strong edges are short."""

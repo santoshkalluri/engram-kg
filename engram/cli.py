@@ -67,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
                                    "git log, trap score, hidden coupling, cautions")
     p.add_argument("name")
 
+    p = sub.add_parser("impact", help="blast radius: what depends on a symbol, "
+                                      "transitively, plus hidden coupling")
+    p.add_argument("name")
+    p.add_argument("--depth", type=int, default=3)
+
     p = sub.add_parser("path", help="shortest path between two entities")
     p.add_argument("a")
     p.add_argument("b")
@@ -157,6 +162,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "why":
         from .retrieve import Retriever
         print(Retriever(store).why(args.name))
+    elif args.cmd == "impact":
+        from .graphops import Graph
+        from .impact import impact
+        print(impact(store, Graph(store), args.name, depth=args.depth))
     elif args.cmd == "note":
         from .memory import add_note
         key = add_note(store, args.text, args.about,

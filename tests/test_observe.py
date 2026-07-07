@@ -99,7 +99,7 @@ def test_observe_failing_command_propagates_exit(dyn_project):
 def test_tracer_ignores_files_outside_root(dyn_project, tmp_path):
     build(dyn_project, use_git=False)
     store = Store(dyn_project / ".engram" / "engram.db")
-    _code, pairs = run_observed(dyn_project, [sys.executable, "drive.py"])
+    _code, pairs, _tested, _tpairs = run_observed(dyn_project, [sys.executable, "drive.py"])
     for pf, _pq, cf, _cq in pairs:
         assert not Path(pf).is_absolute() and not Path(cf).is_absolute()
         assert "site-packages" not in pf and "site-packages" not in cf

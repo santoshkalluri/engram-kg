@@ -65,6 +65,7 @@ class _Visitor(ast.NodeVisitor):
         self.func_stack: list[str] = []
         # var -> class name for `x = ClassName(...)` receiver typing (per scope, flat & conservative)
         self.var_types: dict[str, str] = {}
+        self.guard_depth = 0                      # inside try: bodies
 
     # -- helpers -------------------------------------------------------------
     def _qual(self, name: str) -> str:
@@ -146,13 +147,42 @@ class _Visitor(ast.NodeVisitor):
     visit_FunctionDef = _visit_func
     visit_AsyncFunctionDef = _visit_func
 
-    # -- assignments (receiver typing) ---------------------------------------
+    # -- assignments (receiver typing + module-level constants) --------------
+    def _module_constant(self, target: ast.expr, node: ast.stmt) -> None:
+        """Module-level ``NAME = ...`` becomes a `constant` node with a chunk.
+
+        A function passage is not self-contained without the module globals
+        it references (comprehension-audit behavioral tier: `_query_terms`
+        was unsimulatable because `_WORD_RE` had no node to pack). The
+        retriever packs these as the anchor's dependency closure.
+        """
+        if self.class_stack or self.func_stack or not isinstance(target, ast.Name):
+            return
+        name = target.id
+        end = node.end_lineno or node.lineno
+        if name.startswith("__") or end - node.lineno > 20:
+            return
+        key = node_key(self.rel, name)
+        first = self.lines[node.lineno - 1].strip()
+        self.ex.nodes.append(NodeRec(key, name, "constant", self.rel,
+                                     node.lineno, end, first[:80], None))
+        self._add_contains(key, node.lineno)
+        self.ex.chunks.extend(
+            make_chunks(key, self.rel, self.lines, node.lineno, end))
+
     def visit_Assign(self, node: ast.Assign) -> None:
         if (isinstance(node.value, ast.Call)
                 and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
             cn = _base_name(node.value.func)
             if cn and (cn in self.local_defs or cn in self.sym_import or cn[:1].isupper()):
                 self.var_types[node.targets[0].id] = cn.split(".")[-1]
+        if len(node.targets) == 1:
+            self._module_constant(node.targets[0], node)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value is not None:
+            self._module_constant(node.target, node)
         self.generic_visit(node)
 
     # -- calls -------------------------------------------------------------------
@@ -168,8 +198,21 @@ class _Visitor(ast.NodeVisitor):
             return ("." * level) + (f"{mod}.{sym}" if mod else sym)
         return None
 
+    def visit_Try(self, node: ast.Try) -> None:
+        # only the try BODY is guarded; handlers/else/finally propagate
+        self.guard_depth += 1
+        for child in node.body:
+            self.visit(child)
+        self.guard_depth -= 1
+        for part in (node.handlers, node.orelse, node.finalbody):
+            for child in part:
+                self.visit(child)
+
+    visit_TryStar = visit_Try
+
     def visit_Call(self, node: ast.Call) -> None:
         caller = self._scope_key()
+        before = len(self.ex.raw_calls)
         fn = node.func
         if isinstance(fn, ast.Name):
             name = fn.id
@@ -205,6 +248,9 @@ class _Visitor(ast.NodeVisitor):
                     if mod:
                         self.ex.raw_calls.append(RawCall(caller, attr, module=mod,
                                                          file=self.rel, line=node.lineno))
+        if self.guard_depth:
+            for rc in self.ex.raw_calls[before:]:
+                rc.guarded = True
         self.generic_visit(node)
 
 

@@ -17,6 +17,7 @@ LANG_BY_EXT = {
     ".java": "java",
     ".c": "c", ".h": "c",
     ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp",
+    ".sol": "solidity",
     ".rb": "ruby",
     ".php": "php",
     ".cs": "csharp",
@@ -35,6 +36,7 @@ LANG_BY_EXT = {
 CODE_LANGS = {
     "python", "javascript", "typescript", "go", "rust", "java", "c", "cpp",
     "ruby", "php", "csharp", "kotlin", "swift", "scala", "lua", "bash",
+    "solidity",
 }
 DOC_LANGS = {"markdown", "rst", "text"}
 

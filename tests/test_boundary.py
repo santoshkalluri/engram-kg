@@ -97,6 +97,8 @@ def test_blindspots_report(built):
     assert "resolution rate" in out
     assert "runtime coverage" in out
     assert "never been watched running" in out       # nothing observed yet
+    assert "scale:" in out
+    assert "nodes:" in out and "edges:" in out
     assert "measured, not estimated" in out
 
 

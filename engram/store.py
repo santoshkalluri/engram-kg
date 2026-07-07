@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .ids import token_blob
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -54,11 +54,24 @@ CREATE TABLE IF NOT EXISTS edges (
   weight REAL NOT NULL DEFAULT 1.0,
   file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
   line INTEGER,
+  guarded INTEGER NOT NULL DEFAULT 0,  -- call site inside try: body
   UNIQUE(src, dst, relation)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);
 CREATE INDEX IF NOT EXISTS idx_edges_file ON edges(file_id);
+
+-- per-test traversed call edges from `engram observe` (failure propagation
+-- must follow the path each test ACTUALLY took, not any static path)
+CREATE TABLE IF NOT EXISTS traced (
+  test INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  src INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  dst INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  n REAL NOT NULL DEFAULT 1.0,
+  UNIQUE(test, src, dst)
+);
+CREATE INDEX IF NOT EXISTS idx_traced_test ON traced(test);
+CREATE INDEX IF NOT EXISTS idx_traced_dst ON traced(dst);
 
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY,
@@ -86,6 +99,13 @@ CREATE TABLE IF NOT EXISTS communities (
   size INTEGER,
   cohesion REAL,
   summary TEXT
+);
+
+CREATE TABLE IF NOT EXISTS graph_cache (
+  key TEXT PRIMARY KEY,
+  stamp TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  created REAL NOT NULL
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
@@ -122,6 +142,7 @@ class EdgeRec:
     weight: float = 1.0
     file: str | None = None
     line: int | None = None
+    guarded: bool = False
 
 
 @dataclass
@@ -184,6 +205,11 @@ class Store:
             return
         if from_v < 2:
             self._migrate_v1_to_v2()
+        if from_v < 4:
+            cols = [r[1] for r in self.conn.execute("PRAGMA table_info(edges)")]
+            if "guarded" not in cols:
+                self.conn.execute("ALTER TABLE edges ADD COLUMN guarded "
+                                  "INTEGER NOT NULL DEFAULT 0")
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -312,11 +338,13 @@ class Store:
                 continue
             fid = self.file_id(e.file) if e.file else None
             self.conn.execute(
-                "INSERT INTO edges(src, dst, relation, confidence, score, weight, file_id, line) "
-                "VALUES(?,?,?,?,?,?,?,?) "
+                "INSERT INTO edges(src, dst, relation, confidence, score, weight, file_id, line, guarded) "
+                "VALUES(?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(src, dst, relation) DO UPDATE SET confidence=excluded.confidence, "
-                "score=excluded.score, weight=excluded.weight, file_id=excluded.file_id, line=excluded.line",
-                (s, d, e.relation, e.confidence, e.score, e.weight, fid, e.line))
+                "score=excluded.score, weight=excluded.weight, file_id=excluded.file_id, "
+                "line=excluded.line, guarded=excluded.guarded",
+                (s, d, e.relation, e.confidence, e.score, e.weight, fid, e.line,
+                 int(e.guarded)))
             n += 1
         self.conn.commit()
         return n
@@ -399,6 +427,20 @@ class Store:
     def all_edges(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT src, dst, relation, confidence, score, weight FROM edges").fetchall()
+
+    def graph_cache_payload(self, key: str, stamp: str) -> bytes | None:
+        row = self.conn.execute(
+            "SELECT payload FROM graph_cache WHERE key=? AND stamp=?",
+            (key, stamp)).fetchone()
+        return bytes(row["payload"]) if row else None
+
+    def set_graph_cache_payload(self, key: str, stamp: str, payload: bytes) -> None:
+        self.conn.execute(
+            "INSERT INTO graph_cache(key, stamp, payload, created) VALUES(?,?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET stamp=excluded.stamp, "
+            "payload=excluded.payload, created=excluded.created",
+            (key, stamp, sqlite3.Binary(payload), time.time()))
+        self.conn.commit()
 
     def node_count(self) -> int:
         return self.conn.execute("SELECT COUNT(*) c FROM nodes").fetchone()["c"]

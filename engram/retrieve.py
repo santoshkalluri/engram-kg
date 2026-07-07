@@ -9,6 +9,8 @@ and the output contains *actual source passages*, not just node labels.
 from __future__ import annotations
 
 import json
+import re
+import time
 from dataclasses import dataclass, field
 
 from .graphops import Graph
@@ -19,16 +21,35 @@ CHARS_PER_TOKEN = 4
 ALPHA_PPR = 0.65          # node graph relevance
 BETA_BM25 = 0.35          # chunk lexical relevance
 SEED_BONUS = 0.3          # a seed node's own implementation is the best evidence
+ANCHOR_BONUS = 0.9        # a symbol named verbatim in the question: its
+                          # definition and edges MUST be in the pack (the
+                          # `explain` guarantee folded into `query`)
+MAX_ANCHORS = 3
 TEST_PENALTY = 0.5        # test files support answers, they rarely ARE the answer
+DOC_PENALTY = 0.4         # prose describing code loses to the code itself,
+                          # unless the query asks for documentation
 MAX_PASSAGE_LINES = 40    # keep single passages from eating the whole budget
+MAX_EXPANSION_TERMS = 8
 # fixture/vendored copies shadow the real implementation; demote, never drop
 _DEMOTED_PATH_MARKERS = ("test", "fixture", "example", "sample", "vendor",
                          "third_party", "mock", "demo")
+# doc/section nodes are lexically dense hubs in exactly the vocabulary bug
+# reports use; without a docs-seeking term in the query they must not outrank
+# the source they describe. Uniform multiplier: ranking inside an all-docs
+# corpus is unchanged. (Hypothesis from the SWE-bench Lite v1 run — see
+# bench/swe/BENCHMARK-SWE.md.)
+_DOC_TERMS = {"doc", "docs", "documentation", "readme", "tutorial", "guide",
+              "manual", "changelog"}
+_DOC_EXTS = (".md", ".rst", ".txt")
 # queries about intent/history should surface commit-message chunks;
 # "how does X work" queries should not be polluted by them
 _WHY_TERMS = {"why", "history", "changed", "change", "changes", "reason",
               "who", "when", "introduced", "originally", "decision", "wrote",
               "evolved", "refactored", "broke", "regression"}
+_STOP_TERMS = {"the", "and", "for", "with", "from", "this", "that", "how", "does",
+               "what", "why", "where", "when", "who", "are", "was", "can", "into",
+               "them", "then", "its", "have", "has", "been", "will", "would", "you",
+               "use", "uses", "used", "using", "code", "impl", "implementation"}
 
 
 @dataclass
@@ -61,6 +82,7 @@ class Answer:
     communities: list[str] = field(default_factory=list)
     cautions: list[str] = field(default_factory=list)
     intent: list[str] = field(default_factory=list)
+    status: list[str] = field(default_factory=list)
     note: str = ""
 
     def to_json(self) -> str:
@@ -72,11 +94,18 @@ class Answer:
             "communities": self.communities,
             "cautions": self.cautions,
             "intent": self.intent,
+            "status": self.status,
             "note": self.note,
         }, indent=2, ensure_ascii=False)
 
     def render(self, budget_tokens: int = 2500) -> str:
-        budget_chars = budget_tokens * CHARS_PER_TOKEN
+        status_block = ""
+        if self.status:
+            status_block = ("\nEPISTEMIC STATUS (treat this answer as leads, "
+                            "verify before trusting):\n"
+                            + "\n".join(f"  {l}" for l in self.status))
+        # status is part of the budget, not a rider on top of it
+        budget_chars = budget_tokens * CHARS_PER_TOKEN - len(status_block)
         out: list[str] = []
         if self.note:
             out.append(f"note: {self.note}")
@@ -121,17 +150,16 @@ class Answer:
         if n_shown < len(self.passages):
             out.append(f"\n... {len(self.passages) - n_shown} more passages held back "
                        f"at ~{budget_tokens} tokens — raise --budget for more")
+        if status_block:
+            out.append(status_block)
         return "\n".join(out)
 
 
 def _query_terms(question: str) -> list[str]:
     toks = subtokens(question)
-    stop = {"the", "and", "for", "with", "from", "this", "that", "how", "does",
-            "what", "why", "where", "when", "who", "are", "was", "can", "into",
-            "them", "then", "its", "have", "has", "been", "will", "would", "you"}
     seen: dict[str, None] = {}
     for t in toks:
-        if t not in stop and len(t) >= 2:
+        if t not in _STOP_TERMS and len(t) >= 2:
             seen.setdefault(t, None)
     return list(seen)
 
@@ -140,6 +168,26 @@ class Retriever:
     def __init__(self, store: Store, graph: Graph | None = None):
         self.store = store
         self.graph = graph or Graph(store)
+
+    # -- anchors ------------------------------------------------------------
+    def _anchor_nodes(self, question: str) -> list[int]:
+        """Nodes whose exact name appears verbatim in the question.
+
+        Case-sensitive identifier match, skipping ambiguous names (>3 nodes
+        share it). Comprehension-audit v1 showed symbol-anchored questions
+        failing because the symbol's own definition lost the rank fight.
+        """
+        idents = {t for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{3,}", question)
+                  if t.lower() not in _STOP_TERMS}
+        found: list[int] = []
+        for ident in sorted(idents):
+            rows = self.store.conn.execute(
+                "SELECT id FROM nodes WHERE name = ? AND kind NOT IN "
+                "('document', 'section', 'config') LIMIT 4",
+                (ident,)).fetchall()
+            if 1 <= len(rows) <= 3:
+                found.extend(r["id"] for r in rows)
+        return found[:MAX_ANCHORS]
 
     # -- seeding ------------------------------------------------------------
     def _seed_nodes(self, terms: list[str]) -> dict[int, float]:
@@ -158,47 +206,97 @@ class Retriever:
         # fixture/test/vendored copies get demoted here too or they hijack PPR
         rows = self.store.get_nodes(list(seeds))
         about_tests = any(t in ("test", "tests", "testing") for t in terms)
+        about_docs = any(t in _DOC_TERMS for t in terms)
         out: dict[int, float] = {}
         for nid, s in seeds.items():
             w = s * self.graph.specificity(nid)
             fp = (rows[nid]["file_path"] or "").lower() if nid in rows else ""
             if not about_tests and any(m in fp for m in _DEMOTED_PATH_MARKERS):
                 w *= TEST_PENALTY
+            if not about_docs and nid in rows \
+                    and rows[nid]["kind"] in ("document", "section"):
+                w *= DOC_PENALTY
             out[nid] = w
         return out
+
+    def _expand_terms(self, terms: list[str]) -> list[str]:
+        """One-pass RM3-style pseudo-relevance feedback.
+
+        Original terms stay first. Expansion terms come from the highest BM25
+        chunks for the original query; they are intentionally few and
+        down-streamed through the normal BM25/PPR machinery instead of becoming
+        a separate ranking system.
+        """
+        if len(terms) >= 8:
+            return terms
+        top = self.store.search_chunks(terms, limit=8)
+        if not top:
+            return terms
+        chunks = self.store.get_chunks([cid for cid, _score in top])
+        original = set(terms)
+        scores: dict[str, float] = {}
+        for rank, (cid, bm25) in enumerate(top):
+            row = chunks.get(cid)
+            if row is None:
+                continue
+            weight = max(bm25, 0.01) / (1.0 + rank)
+            seen_in_chunk: set[str] = set()
+            for tok in subtokens(row["text"]):
+                if len(tok) < 3 or tok in original or tok in _STOP_TERMS:
+                    continue
+                # Very long generated identifiers tend to be local noise.
+                if len(tok) > 32:
+                    continue
+                seen_in_chunk.add(tok)
+            for tok in seen_in_chunk:
+                # Mild IDF approximation from the FTS index: terms that hit
+                # too many chunks are weak expansion candidates.
+                df = len(self.store.search_chunks([tok], limit=16))
+                scores[tok] = scores.get(tok, 0.0) + weight / (1.0 + 0.15 * df)
+        extra = [t for t, _s in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+                 [:MAX_EXPANSION_TERMS]]
+        return terms + extra
 
     # -- main query -----------------------------------------------------------
     def query(self, question: str, top_nodes: int = 25,
               max_passages: int = 12) -> Answer:
+        started = time.perf_counter()
         ans = Answer(question)
         terms = _query_terms(question)
         if not terms:
             ans.note = "no usable query terms"
+            self._record_query_ms(started)
             return ans
-        seeds = self._seed_nodes(terms)
+        search_terms = self._expand_terms(terms)
+        seeds = self._seed_nodes(search_terms)
         if not seeds:
             ans.note = ("no matching nodes for: " + " ".join(terms[:10])
                         + " — the corpus may not cover this topic")
+            self._record_query_ms(started)
             return ans
 
         ppr = self.graph.ppr(seeds)
         ranked = sorted(ppr.items(), key=lambda kv: -kv[1])[:top_nodes]
-        node_rows = self.store.get_nodes([nid for nid, _ in ranked])
+        anchors = set(self._anchor_nodes(question))
+        fetch_ids = list(dict.fromkeys([nid for nid, _ in ranked]
+                                       + sorted(anchors)))
+        node_rows = self.store.get_nodes(fetch_ids)
         seed_ids = set(sorted(seeds, key=lambda n: -seeds[n])[:8])
         ans.seeds = [node_rows[n]["key"] for n, _s in ranked if n in seed_ids and n in node_rows][:8]
 
         # passages: chunks of top nodes, hybrid-scored
-        chunk_bm25 = dict(self.store.search_chunks(terms, limit=200))
+        chunk_bm25 = dict(self.store.search_chunks(search_terms, limit=200))
         max_ppr = ranked[0][1] if ranked else 1.0
         max_bm = max(chunk_bm25.values(), default=1.0)
         about_tests = any(t in ("test", "tests", "testing") for t in terms)
+        about_docs = any(t in _DOC_TERMS for t in terms)
         why_intent = any(t in _WHY_TERMS for t in terms)
         # rank-based PPR normalization: robust when one hub soaks up the mass
         rank_pos = {nid: i for i, (nid, _s) in enumerate(ranked)}
         cand: list[tuple[float, str, object]] = []
         caution_lines: list[tuple[int, str]] = []
         seen_chunks: set[int] = set()
-        for r in self.store.chunks_for_nodes([nid for nid, _ in ranked]):
+        for r in self.store.chunks_for_nodes(fetch_ids):
             if r["id"] in seen_chunks:
                 continue
             seen_chunks.add(r["id"])
@@ -217,6 +315,8 @@ class Retriever:
             score = ALPHA_PPR * p_score + BETA_BM25 * b_score
             if nid in seed_ids:
                 score += SEED_BONUS
+            if nid in anchors and r["kind"] == "code":
+                score += ANCHOR_BONUS
             if r["kind"] == "history":
                 score *= 1.4 if why_intent else 0.45
             elif r["kind"] == "correction":
@@ -226,10 +326,54 @@ class Retriever:
             fp = r["file_path"].lower()
             if not about_tests and any(m in fp for m in _DEMOTED_PATH_MARKERS):
                 score *= TEST_PENALTY
+            if not about_docs and r["kind"] not in ("note", "correction") \
+                    and nrow_k and nrow_k["kind"] in ("document", "section"):
+                score *= DOC_PENALTY
             why = (r["kind"] if r["kind"] in ("history", "note", "correction")
+                   else "anchor" if nid in anchors
                    else "seed" if nid in seed_ids
                    else "lexical" if b_score > p_score else "graph")
             cand.append((score, why, r))
+        # anchors that own no code chunk (classes: their methods own the
+        # bodies) still owe the pack a definition card, or "where is X
+        # defined" stays unanswerable no matter how good the ranking is
+        anchored_chunks = {r["node_id"] for _s, w, r in cand if w == "anchor"}
+        for a in sorted(anchors - anchored_chunks):
+            nrow = node_rows.get(a)
+            if nrow is None or not nrow["file_path"]:
+                continue
+            card = f"{nrow['kind']} {nrow['name']}"
+            if nrow["signature"]:
+                card += nrow["signature"]
+            card += f" — defined in {nrow['file_path']}:{nrow['line_start']}"
+            if nrow["doc"]:
+                card += f"\n\"\"\"{nrow['doc']}\"\"\""
+            cand.append((ALPHA_PPR + ANCHOR_BONUS, "anchor", {
+                "id": -a, "node_id": a, "kind": "code",
+                "file_path": nrow["file_path"],
+                "line_start": nrow["line_start"],
+                "line_end": nrow["line_end"], "text": card,
+            }))
+        # dependency closure: module constants the anchor passage references
+        # ride along, or the passage cannot be simulated ("what does f(x)
+        # return" is unanswerable without _WORD_RE's actual pattern)
+        anchor_files = sorted({node_rows[a]["file_path"] for a in anchors
+                               if a in node_rows and node_rows[a]["file_path"]})
+        anchor_text = "\n".join(r["text"] for _s, w, r in cand if w == "anchor")
+        if anchor_files and anchor_text:
+            qm = ",".join("?" * len(anchor_files))
+            consts = {r["id"]: r["name"] for r in self.store.conn.execute(
+                f"SELECT n.id, n.name FROM nodes n JOIN files f "
+                f"ON n.file_id = f.id WHERE n.kind = 'constant' "
+                f"AND f.path IN ({qm})", anchor_files)}
+            idents = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", anchor_text))
+            wanted = sorted(nid for nid, nm in consts.items()
+                            if nm in idents and nid not in anchors)[:6]
+            for ch in self.store.chunks_for_nodes(wanted):
+                if ch["id"] not in seen_chunks and ch["kind"] == "code":
+                    seen_chunks.add(ch["id"])
+                    cand.append((ALPHA_PPR + ANCHOR_BONUS - 0.15,
+                                 "closure", ch))
         caution_lines.sort(key=lambda t: t[0])
         ans.cautions = [text for _rank, text in caution_lines[:6]]
         # lexical-only chunks not attached to top nodes still deserve a shot
@@ -245,6 +389,9 @@ class Retriever:
                 score += 0.6
             elif row["kind"] == "note":
                 score += 0.25
+            elif not about_docs and row["file_path"] \
+                    and row["file_path"].lower().endswith(_DOC_EXTS):
+                score *= DOC_PENALTY
             why = row["kind"] if row["kind"] in ("history", "note", "correction") \
                 else "lexical"
             cand.append((score, why, row))
@@ -279,9 +426,30 @@ class Retriever:
                 nrow["key"] if nrow else None, name,
                 round(score, 4), why))
 
+        # anchor edges first: a symbol named in the question gets its direct
+        # neighborhood shown in BOTH directions, guaranteed past the cap
+        # (comprehension-audit v1: caller questions failed because incoming
+        # edges of the asked-about symbol never made the evidence list)
+        emitted: set[tuple[int, int]] = set()
+        anchor_rows = self.store.get_nodes(
+            [m for a in anchors for m, _w in self.graph.neighbors(a)])
+        for a in sorted(anchors):
+            nbrs = sorted(self.graph.neighbors(a), key=lambda t: -t[1])[:12]
+            for m, _w in nbrs:
+                if (a, m) in emitted or (m, a) in emitted:
+                    continue
+                emitted.add((a, m))
+                for sa, sb, rel, conf, score in self.graph.oriented(a, m)[:2]:
+                    ra = node_rows.get(sa) or anchor_rows.get(sa)
+                    rb = node_rows.get(sb) or anchor_rows.get(sb)
+                    if ra and rb and rel != "contains":
+                        ans.edges.append(EvidenceEdge(
+                            ra["key"], rb["key"], rel, conf, score))
+        n_anchor_edges = len(ans.edges)
+
         # relation evidence among top nodes (true stored direction)
         top_set = {nid for nid, _ in ranked}
-        emitted: set[tuple[int, int]] = set()
+        rest: list[EvidenceEdge] = []
         for nid, _s in ranked:
             for m, _w in self.graph.neighbors(nid):
                 if m in top_set and (nid, m) not in emitted and (m, nid) not in emitted:
@@ -290,10 +458,11 @@ class Retriever:
                         a = node_rows.get(sa)
                         b = node_rows.get(sb)
                         if a and b:
-                            ans.edges.append(EvidenceEdge(
+                            rest.append(EvidenceEdge(
                                 a["key"], b["key"], rel, conf, score))
-        ans.edges.sort(key=lambda e: -e.score)
-        ans.edges = ans.edges[:30]
+        rest.sort(key=lambda e: -e.score)
+        ans.edges.extend(rest)
+        ans.edges = ans.edges[:max(30, n_anchor_edges)]
 
         # intent annotations: trap scores and owners for the files involved
         seen_files: list[str] = []
@@ -322,6 +491,36 @@ class Retriever:
             if row:
                 ans.communities.append(f"{row['label']} ({row['size']} nodes: {row['summary']})")
 
+        # epistemic status: the answer reports its own evidence quality —
+        # a pack is a prior, and the agent A/B showed a confident-looking
+        # wrong prior shortens exploration in the wrong direction
+        conf_counts: dict[str, int] = {}
+        for e in ans.edges:
+            conf_counts[e.confidence] = conf_counts.get(e.confidence, 0) + 1
+        if ans.edges:
+            mix = " / ".join(f"{n} {c}" for c, n in
+                             sorted(conf_counts.items(), key=lambda kv: -kv[1]))
+            ans.status.append(f"relations: {mix}"
+                              + ("" if conf_counts.get("OBSERVED")
+                                 else " — none witnessed at runtime"))
+        involved = [nid for nid, _ in ranked[:top_nodes]
+                    if nid in node_rows
+                    and node_rows[nid]["kind"] in ("function", "method")]
+        observed = sum(1 for nid in involved
+                       if node_rows[nid]["meta"]
+                       and json.loads(node_rows[nid]["meta"]).get("observed_calls"))
+        if involved:
+            ans.status.append(
+                f"runtime: {observed} of {len(involved)} involved functions "
+                f"ever observed running"
+                + ("" if observed else " — static analysis only"))
+        contributed = {p.why for p in ans.passages}
+        dark = [layer for layer, whys in
+                (("git-intent", {"history"}), ("notes", {"note", "correction"}))
+                if not (contributed & whys)]
+        if dark:
+            ans.status.append("layers silent here: " + ", ".join(dark))
+
         # experience layer: every query is logged so outcomes can teach
         from .memory import log_query
         try:
@@ -329,7 +528,14 @@ class Retriever:
                       [p.file for p in ans.passages])
         except Exception:
             pass  # memory must never break retrieval
+        self._record_query_ms(started)
         return ans
+
+    def _record_query_ms(self, started: float) -> None:
+        try:
+            self.store.set_meta("last_query_ms", f"{(time.perf_counter() - started) * 1000.0:.3f}")
+        except Exception:
+            pass
 
     def _best_node(self, name: str) -> int | None:
         """Single-node lookup with the same test/fixture demotion as query()."""
@@ -352,6 +558,21 @@ class Retriever:
         if not row or not row["meta"]:
             return None
         return json.loads(row["meta"]).get("git")
+
+    def _co_change_partners(self, rel: str) -> list[str]:
+        """Files that repeatedly change with `rel` despite no structural edge."""
+        fid = self.store.node_id(rel)
+        if fid is None:
+            return []
+        partners = []
+        for e in self.store.conn.execute(
+                "SELECT e.score, a.key ak, b.key bk FROM edges e "
+                "JOIN nodes a ON e.src=a.id JOIN nodes b ON e.dst=b.id "
+                "WHERE e.relation='co_changes' AND (e.src=? OR e.dst=?) "
+                "ORDER BY e.score DESC LIMIT 5", (fid, fid)):
+            other = e["bk"] if e["ak"] == rel else e["ak"]
+            partners.append(f"{other}  (co-change score {e['score']:.2f})")
+        return partners
 
     # -- why: intent and history of one symbol -----------------------------------
     def why(self, name: str) -> str:
@@ -387,20 +608,11 @@ class Retriever:
             out.append(line)
 
         if rel:
-            fid = self.store.node_id(rel)
-            if fid is not None:
-                partners = []
-                for e in self.store.conn.execute(
-                        "SELECT e.score, a.key ak, b.key bk FROM edges e "
-                        "JOIN nodes a ON e.src=a.id JOIN nodes b ON e.dst=b.id "
-                        "WHERE e.relation='co_changes' AND (e.src=? OR e.dst=?) "
-                        "ORDER BY e.score DESC LIMIT 5", (fid, fid)):
-                    other = e["bk"] if e["ak"] == rel else e["ak"]
-                    partners.append(f"  {other}  (co-change score {e['score']:.2f})")
-                if partners:
-                    out.append("\nchanges together with (no structural edge — "
-                               "hidden coupling):")
-                    out.extend(partners)
+            partners = self._co_change_partners(rel)
+            if partners:
+                out.append("\nchanges together with (no structural edge — "
+                           "hidden coupling):")
+                out.extend(f"  {p}" for p in partners)
 
         cautions = [c["text"] for c in self.store.conn.execute(
             "SELECT text FROM chunks WHERE kind='caution' AND node_id=? LIMIT 6",

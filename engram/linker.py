@@ -52,7 +52,7 @@ class Linker:
                 "LEFT JOIN files f ON n.file_id=f.id"):
             self.node_keys[r["key"]] = r["id"]
             self.kind_of[r["key"]] = r["kind"]
-            if r["kind"] in ("function", "method", "class"):
+            if r["kind"] in ("function", "method", "class", "macro"):
                 self.by_name[r["name"]].append(r["key"])
             if r["kind"] == "class":
                 self.by_class[r["name"]].append(r["key"])
@@ -108,6 +108,7 @@ class Linker:
         """Re-derive all cross-file edges from stored rawrefs."""
         s = self.store
         s.delete_edges_by_relation(["calls", "imports", "inherits", "links",
+                                    "decl_of",
                                     "references", "similar"])
         edges: list[EdgeRec] = []
         stats: dict[str, int] = defaultdict(int)
@@ -120,6 +121,8 @@ class Linker:
                 got = self._resolve_import(d)
             elif kind == "call":
                 got = self._resolve_call(d)
+                for e in got:
+                    e.guarded = bool(d.get("guarded"))
             elif kind == "link":
                 e = self._resolve_link(d)
                 got = [e] if e else []
@@ -127,6 +130,9 @@ class Linker:
                 edges.append(e)
                 stats[e.relation] += 1
 
+        decl_edges = self._c_decl_edges()
+        edges.extend(decl_edges)
+        stats["decl_of"] += len(decl_edges)
         edges.extend(self._similarity_edges(stats))
         if self.ext_nodes:
             s.insert_nodes(list(self.ext_nodes.values()))
@@ -172,6 +178,12 @@ class Linker:
             if module and not module.startswith((".", "/")):
                 parts = module.split("/")
                 pkg = "/".join(parts[:2]) if module.startswith("@") else parts[0]
+        elif src_file.endswith((".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh")):
+            if module:
+                pkg = module
+        elif src_file.endswith(".sol"):
+            if module and not module.startswith((".", "/")):
+                pkg = module
         elif src_file.endswith(".rb"):
             if module and not module.startswith("."):
                 pkg = module.split("/")[0]
@@ -199,7 +211,7 @@ class Linker:
         base = posixpath.dirname(from_file)
         if spec.startswith("."):
             cand = posixpath.normpath(posixpath.join(base, spec))
-            for suffix in ("", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".rb", ".lua",
+            for suffix in ("", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".rb", ".lua", ".sol",
                            "/index.js", "/index.ts"):
                 if cand + suffix in self.files:
                     return cand + suffix
@@ -283,7 +295,7 @@ class Linker:
             self.report["calls_skipped_common"] += 1
             return []
         cands = [k for k in self.by_name.get(name, ())
-                 if self.kind_of.get(k) in ("function", "class") and k != caller]
+                 if self.kind_of.get(k) in ("function", "class", "macro") and k != caller]
         if len(cands) == 1:
             self.report["calls_resolved"] += 1
             return [EdgeRec(caller, cands[0], "calls", "INFERRED", 0.8, 0.8,
@@ -326,6 +338,41 @@ class Linker:
             return EdgeRec(child, classes[0], "inherits", "INFERRED", 0.8, 0.8,
                            src_file, line)
         return None
+
+    def _c_decl_edges(self) -> list[EdgeRec]:
+        """Header prototype -> implementation edges for C/C++ functions.
+
+        This is deliberately name+arity based. If there is one implementation,
+        the edge is EXTRACTED from matching declarations/definitions; if there
+        are several, we leave the relationship absent rather than guess.
+        """
+        decls: dict[tuple[str, int], list[tuple[str, str]]] = defaultdict(list)
+        defs: dict[tuple[str, int], list[str]] = defaultdict(list)
+        for r in self.store.conn.execute(
+                "SELECT n.key, n.name, n.meta, f.path AS fp FROM nodes n "
+                "JOIN files f ON n.file_id=f.id WHERE n.kind='function'"):
+            if not r["fp"].endswith((".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh")):
+                continue
+            try:
+                meta = json.loads(r["meta"]) if r["meta"] else {}
+            except json.JSONDecodeError:
+                meta = {}
+            sig = (r["name"], int(meta.get("arity", -1)))
+            if meta.get("declaration"):
+                decls[sig].append((r["key"], r["fp"]))
+            if meta.get("definition"):
+                defs[sig].append(r["key"])
+        out: list[EdgeRec] = []
+        for sig, ds in decls.items():
+            impls = defs.get(sig, [])
+            if len(impls) != 1:
+                continue
+            impl = impls[0]
+            for decl, fp in ds:
+                if decl != impl:
+                    out.append(EdgeRec(decl, impl, "decl_of", "EXTRACTED",
+                                       1.0, 1.0, fp, 0))
+        return out
 
     def _resolve_link(self, d: dict) -> EdgeRec | None:
         src_key, target, lk = d["src_key"], d["target"], d["kind"]

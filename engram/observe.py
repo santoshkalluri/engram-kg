@@ -33,6 +33,9 @@ from collections import Counter
 _ROOT = os.environ.get("ENGRAM_OBSERVE_ROOT", "")
 _OUT = os.environ.get("ENGRAM_OBSERVE_OUT", "")
 _pairs = Counter()
+_tested = Counter()   # (pytest_test_id, callee_file, callee_qual) -> calls
+_tpairs = Counter()   # (pytest_test_id, pf, pq, cf, cq) -> calls: the edges
+                      # each test actually traversed (per-test paths)
 
 def _rel(fn):
     if not fn or not fn.startswith(_ROOT):
@@ -54,16 +57,36 @@ def _profile(frame, event, arg):
     cf = _rel(code.co_filename)
     if cf is None:
         return
+    cq = _qual(code)
+    if cq is None:
+        return
     back = frame.f_back
-    if back is None:
-        return
-    pf = _rel(back.f_code.co_filename)
-    if pf is None:
-        return
-    cq, pq = _qual(code), _qual(back.f_code)
-    if cq is None or pq is None:
-        return
-    _pairs[(pf, pq, cf, cq)] += 1
+    pf = _rel(back.f_code.co_filename) if back is not None else None
+    pq = _qual(back.f_code) if pf is not None else None
+    # nearest in-root ancestor: callbacks invoked through stdlib frames
+    # (ast.NodeVisitor dispatch, json hooks) still have an in-root cause;
+    # bridging the gap keeps per-test path chains connected
+    af, aq = pf, pq
+    if af is None or aq is None:
+        b = back.f_back if back is not None else None
+        while b is not None:
+            f_ = _rel(b.f_code.co_filename)
+            if f_ is not None:
+                q_ = _qual(b.f_code)
+                if q_ is not None:
+                    af, aq = f_, q_
+                    break
+            b = b.f_back
+    t = os.environ.get("PYTEST_CURRENT_TEST")
+    if t:
+        tid = t.split(" ")[0]
+        _tested[(tid, cf, cq)] += 1
+        if af is not None and aq is not None:
+            _tpairs[(tid, af, aq, cf, cq)] += 1
+    # caller->callee graph edges stay direct-parent only (no bridging:
+    # a collapsed stdlib hop is path data, not a `calls` fact)
+    if pf is not None and pq is not None:
+        _pairs[(pf, pq, cf, cq)] += 1
 
 def _dump():
     sys.setprofile(None)
@@ -75,6 +98,10 @@ def _dump():
         with open(path, "w", encoding="utf-8") as f:
             for (pf, pq, cf, cq), n in _pairs.items():
                 f.write(json.dumps([pf, pq, cf, cq, n]) + "\n")
+            for (tid, cf, cq), n in _tested.items():
+                f.write(json.dumps(["T", tid, cf, cq, n]) + "\n")
+            for (tid, pf, pq, cf, cq), n in _tpairs.items():
+                f.write(json.dumps(["P", tid, pf, pq, cf, cq, n]) + "\n")
     except OSError:
         pass
 
@@ -100,18 +127,91 @@ def run_observed(root: Path, cmd: list[str]) -> tuple[int, Counter]:
         env["ENGRAM_OBSERVE_OUT"] = str(out)
         proc = subprocess.run(cmd, cwd=str(root), env=env)
         pairs: Counter = Counter()
+        tested: Counter = Counter()
+        tpairs: Counter = Counter()
         for f in sorted(out.glob("obs-*.jsonl")):
             for line in f.read_text(encoding="utf-8").splitlines():
                 try:
-                    pf, pq, cf, cq, n = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
+                    rec = json.loads(line)
+                    if rec and rec[0] == "T":
+                        _t, tid, cf, cq, n = rec
+                        tested[(tid, cf, cq)] += n
+                    elif rec and rec[0] == "P":
+                        _t, tid, pf, pq, cf, cq, n = rec
+                        tpairs[(tid, pf, pq, cf, cq)] += n
+                    else:
+                        pf, pq, cf, cq, n = rec
+                        pairs[(pf, pq, cf, cq)] += n
+                except (json.JSONDecodeError, ValueError, IndexError):
                     continue
-                pairs[(pf, pq, cf, cq)] += n
-        return proc.returncode, pairs
+        return proc.returncode, pairs, tested, tpairs
 
 
 def _node_key(rel: str, qual: str) -> str:
     return rel if qual == "<module>" else f"{rel}::{qual}"
+
+
+def _test_node_key(pytest_id: str) -> str:
+    """pytest id -> engram node key: tests/f.py::TestC::test_m[param]
+    becomes tests/f.py::TestC.test_m (qual is dotted, params dropped)."""
+    parts = pytest_id.split("::")
+    if len(parts) < 2:
+        return pytest_id
+    qual = ".".join(parts[1:])
+    return f"{parts[0]}::{qual.split('[')[0]}"
+
+
+def ingest_tested(store: Store, tested: Counter) -> int:
+    """`exercises` edges: test -> function it was WITNESSED reaching.
+
+    Attribution is transitive (every call under a test credits that test),
+    so one green traced run yields, per function, the exact set of tests
+    that dynamically depend on it — deterministic predictive test
+    selection, and the witnessed tier of `engram impact`.
+    """
+    agg: Counter = Counter()
+    keys = set()
+    for (tid, cf, cq), n in tested.items():
+        tkey = _test_node_key(tid)
+        fkey = _node_key(cf, cq)
+        agg[(tkey, fkey)] += n
+        keys.update((tkey, fkey))
+    idmap = store.node_ids(sorted(keys))
+    made = 0
+    for (tkey, fkey), n in sorted(agg.items()):
+        src, dst = idmap.get(tkey), idmap.get(fkey)
+        if src is None or dst is None or src == dst:
+            continue
+        store.conn.execute(
+            "INSERT INTO edges(src, dst, relation, confidence, score, weight, file_id, line) "
+            "VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(src, dst, relation) DO UPDATE SET weight=excluded.weight",
+            (src, dst, "exercises", "OBSERVED", 1.0, float(n), None, None))
+        made += 1
+    store.conn.commit()
+    return made
+
+
+def ingest_paths(store: Store, tpairs: Counter) -> int:
+    """Persist per-test traversed edges (the `traced` table)."""
+    keys = set()
+    for (tid, pf, pq, cf, cq), _n in tpairs.items():
+        keys.update((_test_node_key(tid), _node_key(pf, pq), _node_key(cf, cq)))
+    idmap = store.node_ids(sorted(keys))
+    made = 0
+    for (tid, pf, pq, cf, cq), n in sorted(tpairs.items()):
+        t = idmap.get(_test_node_key(tid))
+        s = idmap.get(_node_key(pf, pq))
+        d = idmap.get(_node_key(cf, cq))
+        if t is None or s is None or d is None or s == d:
+            continue
+        store.conn.execute(
+            "INSERT INTO traced(test, src, dst, n) VALUES(?,?,?,?) "
+            "ON CONFLICT(test, src, dst) DO UPDATE SET n = n + excluded.n",
+            (t, s, d, float(n)))
+        made += 1
+    store.conn.commit()
+    return made
 
 
 def ingest(store: Store, pairs: Counter) -> dict:
@@ -162,6 +262,8 @@ def ingest(store: Store, pairs: Counter) -> dict:
 
 
 def observe(store: Store, root: Path, cmd: list[str]) -> tuple[int, dict]:
-    code, pairs = run_observed(root, cmd)
+    code, pairs, tested, tpairs = run_observed(root, cmd)
     stats = ingest(store, pairs) if pairs else {"pairs": 0}
+    stats["exercises_edges"] = ingest_tested(store, tested) if tested else 0
+    stats["traced_paths"] = ingest_paths(store, tpairs) if tpairs else 0
     return code, stats

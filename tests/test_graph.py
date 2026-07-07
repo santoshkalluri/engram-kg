@@ -1,4 +1,5 @@
 import math
+import time
 from collections import defaultdict
 
 from engram.community import louvain, modularity
@@ -49,6 +50,61 @@ class _FakeStore:
     pass
 
 
+class _EdgeRow(dict):
+    pass
+
+
+class _SyntheticGraphStore:
+    def __init__(self, node_count=5000, edge_target=200_000):
+        self._node_count = node_count
+        self._edges = []
+        self._pairs = set()
+        self._cache = {}
+        # Dense local neighborhood around the seed; the rest of the graph is
+        # large and weakly connected, so local-push PPR should stay local.
+        for i in range(40):
+            for j in range(i + 1, 40):
+                self._add(i, j, score=1.0)
+        self._add(0, 40, score=0.05)
+        i = 40
+        step = 1
+        while len(self._edges) < edge_target:
+            self._add(i, 40 + ((i - 40 + step) % (node_count - 40)), score=1.0)
+            i += 1
+            if i >= node_count:
+                i = 40
+                step += 1
+
+    def _add(self, a, b, score=1.0):
+        if a == b:
+            return
+        key = (a, b) if a < b else (b, a)
+        if key in self._pairs:
+            return
+        self._pairs.add(key)
+        self._edges.append(_EdgeRow(
+            src=key[0], dst=key[1], relation="calls",
+            confidence="EXTRACTED", score=score, weight=1.0))
+
+    def all_edges(self):
+        return self._edges
+
+    def node_count(self):
+        return self._node_count
+
+    def edge_count(self):
+        return len(self._edges)
+
+    def get_meta(self, key, default=None):
+        return "synthetic-scale" if key == "last_build" else default
+
+    def graph_cache_payload(self, key, stamp):
+        return self._cache.get((key, stamp))
+
+    def set_graph_cache_payload(self, key, stamp, payload):
+        self._cache[(key, stamp)] = payload
+
+
 def test_ppr_properties(built):
     from engram.graphops import Graph
     _corpus, store, _stats = built
@@ -68,6 +124,60 @@ def test_ppr_properties(built):
         avg_nbr = sum(r.get(m, 0) for m in nbrs) / len(nbrs)
         avg_far = sum(r.get(m, 0) for m in far) / len(far)
         assert avg_nbr > avg_far
+
+
+def test_push_ppr_agrees_with_power_iteration_on_top_nodes(built):
+    from engram.graphops import Graph
+    _corpus, store, _stats = built
+    g = Graph(store)
+    seed = store.node_id("pkg/auth.py::login")
+    assert seed
+
+    power = g.ppr_power({seed: 1.0}, max_iter=100, tol=1.0e-10)
+    push = g.ppr_push({seed: 1.0}, epsilon=1.0e-6)
+
+    assert abs(sum(push.values()) - 1.0) < 1.0e-3
+    top_power = sorted(power, key=lambda n: -power[n])[:10]
+    top_push = sorted(push, key=lambda n: -push[n])[:10]
+    assert len(set(top_power) & set(top_push)) >= 8
+    for n in top_power[:5]:
+        assert abs(power.get(n, 0.0) - push.get(n, 0.0)) < 0.03
+
+
+def test_graph_reuses_persisted_adjacency_cache(built):
+    from engram.graphops import Graph
+    _corpus, store, _stats = built
+
+    first = Graph(store)
+    expected_adj = {n: list(nbrs) for n, nbrs in first.adj.items()}
+
+    def fail_all_edges():
+        raise AssertionError("Graph rebuilt from edges instead of cache")
+
+    store.all_edges = fail_all_edges
+    second = Graph(store)
+    assert dict(second.adj) == expected_adj
+
+
+def test_push_ppr_scales_on_large_local_query():
+    from engram.graphops import Graph
+    store = _SyntheticGraphStore()
+    g = Graph(store)
+
+    started = time.perf_counter()
+    push = g.ppr_push({0: 1.0}, epsilon=1.0e-4)
+    elapsed = time.perf_counter() - started
+    power = g.ppr_power({0: 1.0}, max_iter=80, tol=1.0e-10)
+
+    assert store.edge_count() == 200_000
+    assert elapsed < 0.3
+    assert abs(sum(push.values()) - 1.0) < 1.0e-6
+    local = set(range(40))
+    assert abs(
+        sum(power.get(n, 0.0) for n in local)
+        - sum(push.get(n, 0.0) for n in local)
+    ) < 0.02
+    assert all(n in local for n in sorted(push, key=lambda n: -push[n])[:20])
 
 
 def test_shortest_path(built):

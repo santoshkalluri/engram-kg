@@ -178,11 +178,80 @@ def cohesion_scores(adj: dict[int, list[tuple[int, float]]],
     return {c: (intra[c] / total[c] if total[c] else 0.0) for c in total}
 
 
+def stabilize_communities(store: Store, assignment: dict[int, int],
+                          labels: dict[int, str]) -> tuple[dict[int, int], dict[int, str]]:
+    """Reuse previous community ids/labels by maximum member overlap.
+
+    Louvain's provisional ids are deterministic for one graph, but they can
+    renumber after a rebuild when community sizes shift. Previous node
+    assignments in the store are the durable identity anchor.
+    """
+    if not assignment:
+        return {}, {}
+
+    previous: dict[int, int] = {}
+    for r in store.conn.execute(
+            "SELECT id, community FROM nodes WHERE community IS NOT NULL"):
+        if r["id"] in assignment and r["community"] is not None:
+            previous[r["id"]] = r["community"]
+    if not previous:
+        return dict(assignment), dict(labels)
+
+    old_labels = {
+        r["id"]: r["label"] for r in store.conn.execute(
+            "SELECT id, label FROM communities")
+    }
+    new_members: dict[int, set[int]] = defaultdict(set)
+    old_members: dict[int, set[int]] = defaultdict(set)
+    for nid, c in assignment.items():
+        new_members[c].add(nid)
+    for nid, c in previous.items():
+        old_members[c].add(nid)
+
+    candidates: list[tuple[float, int, int, int, int]] = []
+    for new_c, members in new_members.items():
+        for old_c, old in old_members.items():
+            overlap = len(members & old)
+            if not overlap:
+                continue
+            union = len(members | old)
+            jaccard = overlap / union if union else 0.0
+            candidates.append((-jaccard, -overlap, -len(old), old_c, new_c))
+
+    remap: dict[int, int] = {}
+    used_old: set[int] = set()
+    for _score, _overlap, _old_size, old_c, new_c in sorted(candidates):
+        if new_c in remap or old_c in used_old:
+            continue
+        remap[new_c] = old_c
+        used_old.add(old_c)
+
+    used_ids = set(old_members) | set(remap.values())
+    next_id = 0
+    if used_ids:
+        next_id = max(used_ids) + 1
+    for new_c, members in sorted(new_members.items(),
+                                 key=lambda kv: (-len(kv[1]), sorted(kv[1]))):
+        if new_c in remap:
+            continue
+        while next_id in used_ids:
+            next_id += 1
+        remap[new_c] = next_id
+        used_ids.add(next_id)
+
+    stable = {nid: remap[c] for nid, c in assignment.items()}
+    stable_labels: dict[int, str] = {}
+    for new_c, stable_c in remap.items():
+        stable_labels[stable_c] = old_labels.get(stable_c) or labels.get(new_c, f"Community {stable_c}")
+    return stable, stable_labels
+
+
 def detect_and_store(store: Store, graph: Graph) -> dict[int, int]:
     assignment = louvain(graph.adj)
     if not assignment:
         return {}
-    labels = label_communities(store, assignment)
+    provisional_labels = label_communities(store, assignment)
+    assignment, labels = stabilize_communities(store, assignment, provisional_labels)
     coh = cohesion_scores(graph.adj, assignment)
     sizes: Counter = Counter(assignment.values())
     info = []

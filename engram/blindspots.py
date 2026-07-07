@@ -110,6 +110,17 @@ def generate(store: Store) -> str:
     if skips:
         out.append("\nnot indexed: " + ", ".join(skips))
 
+    chunks = store.conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"]
+    out.append("\nscale:")
+    out.append(f"  nodes: {store.node_count()}, edges: {store.edge_count()}, chunks: {chunks}")
+    graph_ms = store.get_meta("graph_load_ms")
+    if graph_ms:
+        hit = "hit" if store.get_meta("graph_cache_hit") == "1" else "miss"
+        out.append(f"  last adjacency load: {graph_ms} ms ({hit})")
+    query_ms = store.get_meta("last_query_ms")
+    if query_ms:
+        out.append(f"  last query: {query_ms} ms")
+
     amb = store.conn.execute(
         "SELECT COUNT(*) c FROM edges WHERE confidence='AMBIGUOUS'").fetchone()["c"]
     out.append(f"\nedges carrying visible uncertainty (AMBIGUOUS): {amb}")
