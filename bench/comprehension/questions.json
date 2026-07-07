@@ -1,0 +1,420 @@
+[
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the function `extract_file` defined?",
+  "gold": [
+   "engram/extractors/__init__.py"
+  ],
+  "symbol": "extract_file",
+  "qid": "file_of_0"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the function `add_note` defined?",
+  "gold": [
+   "engram/memory.py"
+  ],
+  "symbol": "add_note",
+  "qid": "file_of_1"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the method `insert_chunks` defined?",
+  "gold": [
+   "engram/store.py"
+  ],
+  "symbol": "insert_chunks",
+  "qid": "file_of_2"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the function `scan_boundary` defined?",
+  "gold": [
+   "engram/boundary.py"
+  ],
+  "symbol": "scan_boundary",
+  "qid": "file_of_3"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `Extraction` defined?",
+  "gold": [
+   "engram/extractors/base.py"
+  ],
+  "symbol": "Extraction",
+  "qid": "file_of_4"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `McpServer` defined?",
+  "gold": [
+   "engram/mcp.py"
+  ],
+  "symbol": "McpServer",
+  "qid": "file_of_5"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the function `token_blob` defined?",
+  "gold": [
+   "engram/ids.py"
+  ],
+  "symbol": "token_blob",
+  "qid": "file_of_6"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the function `normalize` defined?",
+  "gold": [
+   "engram/ids.py"
+  ],
+  "symbol": "normalize",
+  "qid": "file_of_7"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `RawCall` defined?",
+  "gold": [
+   "engram/extractors/base.py"
+  ],
+  "symbol": "RawCall",
+  "qid": "file_of_8"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the method `global_pagerank` defined?",
+  "gold": [
+   "engram/graphops.py"
+  ],
+  "symbol": "global_pagerank",
+  "qid": "file_of_9"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `to_dot` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "_nodes_edges"
+  ],
+  "symbol": "to_dot",
+  "qid": "callee_10"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `detect_and_store` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "cohesion_scores",
+   "label_communities",
+   "louvain",
+   "stabilize_communities"
+  ],
+  "symbol": "detect_and_store",
+  "qid": "callee_11"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `serve_forever` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "handle"
+  ],
+  "symbol": "serve_forever",
+  "qid": "callee_12"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `label_communities` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "subtokens"
+  ],
+  "symbol": "label_communities",
+  "qid": "callee_13"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `build` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "BuildStats",
+   "Graph",
+   "Linker",
+   "Store",
+   "default_db_path",
+   "detect_and_store",
+   "extract_cautions",
+   "extract_file",
+   "mine",
+   "read_text",
+   "scan",
+   "scan_boundary",
+   "sha256_file"
+  ],
+  "symbol": "build",
+  "qid": "callee_14"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `extract_cautions` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "ChunkRec"
+  ],
+  "symbol": "extract_cautions",
+  "qid": "callee_15"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `scan` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "ScanResult",
+   "ScannedFile",
+   "_ignored",
+   "_load_ignore_globs",
+   "_sensitive"
+  ],
+  "symbol": "scan",
+  "qid": "callee_16"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `resolve` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "_c_decl_edges",
+   "_resolve_call",
+   "_resolve_import",
+   "_resolve_link",
+   "_similarity_edges"
+  ],
+  "symbol": "resolve",
+  "qid": "callee_17"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `explain` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "_best_node"
+  ],
+  "symbol": "explain",
+  "qid": "callee_18"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `load_commits` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "Commit",
+   "_git"
+  ],
+  "symbol": "load_commits",
+  "qid": "callee_19"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `Passage`.",
+  "gold": [
+   "query"
+  ],
+  "symbol": "Passage",
+  "qid": "caller_20"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `serve`.",
+  "gold": [
+   "main"
+  ],
+  "symbol": "serve",
+  "qid": "caller_21"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `Graph`.",
+  "gold": [
+   "__init__",
+   "build",
+   "generate",
+   "test_graph_reuses_persisted_adjacency_cache",
+   "test_ppr_properties",
+   "test_push_ppr_agrees_with_power_iteration_on_top_nodes",
+   "test_push_ppr_scales_on_large_local_query",
+   "test_shortest_path"
+  ],
+  "symbol": "Graph",
+  "qid": "caller_22"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `scan`.",
+  "gold": [
+   "build",
+   "test_solidity_file_is_discovered_as_code"
+  ],
+  "symbol": "scan",
+  "qid": "caller_23"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `lessons`.",
+  "gold": [
+   "_call_tool",
+   "main",
+   "test_lessons_includes_corrections_and_notes",
+   "test_query_log_and_feedback"
+  ],
+  "symbol": "lessons",
+  "qid": "caller_24"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `to_graphml`.",
+  "gold": [
+   "test_export_graphml_is_valid_xml"
+  ],
+  "symbol": "to_graphml",
+  "qid": "caller_25"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `RawLink`.",
+  "gold": [
+   "extract"
+  ],
+  "symbol": "RawLink",
+  "qid": "caller_26"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `main`.",
+  "gold": [
+   "__main__.py",
+   "cli.py",
+   "run_swe.py",
+   "summarize.py"
+  ],
+  "symbol": "main",
+  "qid": "caller_27"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `stabilize_communities`.",
+  "gold": [
+   "detect_and_store",
+   "test_stabilize_communities_reuses_previous_ids_and_labels"
+  ],
+  "symbol": "stabilize_communities",
+  "qid": "caller_28"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `load_commits`.",
+  "gold": [
+   "mine"
+  ],
+  "symbol": "load_commits",
+  "qid": "caller_29"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/cli.py`, what is the default value of the parameter `argv` of `main`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "main",
+  "qid": "param_default_30"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/export.py`, what is the default value of the parameter `max_nodes` of `to_dot`? Answer with just the value.",
+  "gold": [
+   "400",
+   "400"
+  ],
+  "symbol": "to_dot",
+  "qid": "param_default_31"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/memory.py`, what is the default value of the parameter `limit` of `lessons`? Answer with just the value.",
+  "gold": [
+   "12",
+   "12"
+  ],
+  "symbol": "lessons",
+  "qid": "param_default_32"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/pipeline.py`, what is the default value of the parameter `db_path` of `build`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "build",
+  "qid": "param_default_33"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/graphops.py`, what is the default value of the parameter `damping` of `global_pagerank`? Answer with just the value.",
+  "gold": [
+   "0.85",
+   "0.85"
+  ],
+  "symbol": "global_pagerank",
+  "qid": "param_default_34"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/graphops.py`, what is the default value of the parameter `k` of `top_by_degree`? Answer with just the value.",
+  "gold": [
+   "10",
+   "10"
+  ],
+  "symbol": "top_by_degree",
+  "qid": "param_default_35"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/ids.py`, what is the default value of the parameter `qual` of `node_key`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "node_key",
+  "qid": "param_default_36"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/retrieve.py`, what is the default value of the parameter `budget_tokens` of `render`? Answer with just the value.",
+  "gold": [
+   "2500",
+   "2500"
+  ],
+  "symbol": "render",
+  "qid": "param_default_37"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/memory.py`, what is the default value of the parameter `about` of `add_note`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "add_note",
+  "qid": "param_default_38"
+ },
+ {
+  "type": "param_default",
+  "question": "In `engram/retrieve.py`, what is the default value of the parameter `top_nodes` of `query`? Answer with just the value.",
+  "gold": [
+   "25",
+   "25"
+  ],
+  "symbol": "query",
+  "qid": "param_default_39"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `add_note` explicitly raise?",
+  "gold": [
+   "RuntimeError"
+  ],
+  "symbol": "add_note",
+  "qid": "raise_type_40"
+ }
+]

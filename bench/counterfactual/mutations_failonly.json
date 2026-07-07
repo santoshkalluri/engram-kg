@@ -1,0 +1,233 @@
+[
+ {
+  "mut_id": "engram/extractors/python_ast.py::visit_Call",
+  "file": "engram/extractors/python_ast.py",
+  "function": "visit_Call",
+  "gold": [
+   "tests/test_boundary.py::test_ambiguous_calls_are_visible_not_dropped",
+   "tests/test_boundary.py::test_entrypoint_main_guard_and_route",
+   "tests/test_boundary.py::test_env_vars_attach_to_symbol",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_closure.py::test_module_constants_become_nodes",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_extractors.py::test_python_receiver_aware_calls",
+   "tests/test_extractors.py::test_python_self_and_inheritance",
+   "tests/test_guarded.py::test_extractor_marks_guarded_calls",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_outputs.py::test_cli_end_to_end"
+  ]
+ },
+ {
+  "mut_id": "engram/retrieve.py::query",
+  "file": "engram/retrieve.py",
+  "function": "query",
+  "gold": [
+   "tests/test_anchor.py::test_anchor_definition_passage_is_packed",
+   "tests/test_anchor.py::test_anchor_incoming_edges_are_shown",
+   "tests/test_closure.py::test_anchor_packs_referenced_constants",
+   "tests/test_closure.py::test_unreferenced_constants_stay_out",
+   "tests/test_doc_demotion.py::test_code_query_ranks_source_above_docs",
+   "tests/test_doc_demotion.py::test_docs_query_still_surfaces_docs",
+   "tests/test_history.py::test_how_query_not_polluted_by_history",
+   "tests/test_history.py::test_why_query_surfaces_history",
+   "tests/test_impact_status.py::test_query_reports_epistemic_status",
+   "tests/test_memory.py::test_correction_outranks_ordinary_passages",
+   "tests/test_memory.py::test_memory_never_breaks_retrieval",
+   "tests/test_memory.py::test_note_attaches_to_symbol_and_is_retrieved",
+   "tests/test_memory.py::test_query_log_and_feedback",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_outputs.py::test_mcp_roundtrip",
+   "tests/test_retrieve.py::test_query_finds_ground_truth",
+   "tests/test_retrieve.py::test_query_json_shape",
+   "tests/test_retrieve.py::test_query_no_match_is_honest",
+   "tests/test_retrieve.py::test_query_wording_mismatch_still_lands",
+   "tests/test_retrieve.py::test_render_respects_budget",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation"
+  ]
+ },
+ {
+  "mut_id": "engram/store.py::insert_nodes",
+  "file": "engram/store.py",
+  "function": "insert_nodes",
+  "gold": [
+   "tests/test_boundary.py::test_ambiguous_calls_are_visible_not_dropped",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_c_lang.py::test_c_first_class_headers_macros_decls_and_pointer_dispatch",
+   "tests/test_c_lang.py::test_c_system_include_becomes_boundary_node",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_community_stability.py::test_stabilize_communities_reuses_previous_ids_and_labels",
+   "tests/test_history.py::test_no_git_flag",
+   "tests/test_history.py::test_non_git_dir_is_graceful",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/store.py::get_meta",
+  "file": "engram/store.py",
+  "function": "get_meta",
+  "gold": [
+   "tests/test_boundary.py::test_ambiguous_calls_are_visible_not_dropped",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_c_lang.py::test_c_first_class_headers_macros_decls_and_pointer_dispatch",
+   "tests/test_c_lang.py::test_c_system_include_becomes_boundary_node",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_history.py::test_no_git_flag",
+   "tests/test_history.py::test_non_git_dir_is_graceful",
+   "tests/test_migration.py::test_v1_db_upgrades_in_place",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/impact.py::_dependents",
+  "file": "engram/impact.py",
+  "function": "_dependents",
+  "gold": [
+   "tests/test_guarded.py::test_impact_splits_will_fail_from_shielded",
+   "tests/test_impact_status.py::test_impact_depth_limit",
+   "tests/test_impact_status.py::test_impact_walks_reverse_closure",
+   "tests/test_observe_attrib.py::test_exercises_edges_are_transitive"
+  ]
+ },
+ {
+  "mut_id": "engram/export.py::to_cypher",
+  "file": "engram/export.py",
+  "function": "to_cypher",
+  "gold": [
+   "tests/test_outputs.py::test_export_cypher_escapes"
+  ]
+ },
+ {
+  "mut_id": "engram/community.py::stabilize_communities",
+  "file": "engram/community.py",
+  "function": "stabilize_communities",
+  "gold": [
+   "tests/test_boundary.py::test_ambiguous_calls_are_visible_not_dropped",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_c_lang.py::test_c_first_class_headers_macros_decls_and_pointer_dispatch",
+   "tests/test_c_lang.py::test_c_system_include_becomes_boundary_node",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_community_stability.py::test_stabilize_communities_reuses_previous_ids_and_labels",
+   "tests/test_history.py::test_no_git_flag",
+   "tests/test_history.py::test_non_git_dir_is_graceful",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/extractors/solidity.py::_attrs",
+  "file": "engram/extractors/solidity.py",
+  "function": "_attrs",
+  "gold": [
+   "tests/test_solidity.py::test_solidity_extractor_models_contract_surface",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/store.py::upsert_file",
+  "file": "engram/store.py",
+  "function": "upsert_file",
+  "gold": [
+   "tests/test_boundary.py::test_ambiguous_calls_are_visible_not_dropped",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_c_lang.py::test_c_first_class_headers_macros_decls_and_pointer_dispatch",
+   "tests/test_c_lang.py::test_c_system_include_becomes_boundary_node",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_community_stability.py::test_stabilize_communities_reuses_previous_ids_and_labels",
+   "tests/test_history.py::test_no_git_flag",
+   "tests/test_history.py::test_non_git_dir_is_graceful",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/graphops.py::degree",
+  "file": "engram/graphops.py",
+  "function": "degree",
+  "gold": [
+   "tests/test_outputs.py::test_report"
+  ]
+ },
+ {
+  "mut_id": "engram/extractors/markdown.py::extract",
+  "file": "engram/extractors/markdown.py",
+  "function": "extract",
+  "gold": [
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_extractors.py::test_markdown_sections_links_symbols",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation"
+  ]
+ },
+ {
+  "mut_id": "engram/gitmine.py::_git",
+  "file": "engram/gitmine.py",
+  "function": "_git",
+  "gold": [
+   "tests/test_history.py::test_non_git_dir_is_graceful",
+   "tests/test_outputs.py::test_cli_end_to_end"
+  ]
+ },
+ {
+  "mut_id": "engram/store.py::set_meta",
+  "file": "engram/store.py",
+  "function": "set_meta",
+  "gold": [
+   "tests/test_boundary.py::test_ambiguous_calls_are_visible_not_dropped",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_c_lang.py::test_c_first_class_headers_macros_decls_and_pointer_dispatch",
+   "tests/test_c_lang.py::test_c_system_include_becomes_boundary_node",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_community_stability.py::test_stabilize_communities_reuses_previous_ids_and_labels",
+   "tests/test_history.py::test_no_git_flag",
+   "tests/test_history.py::test_non_git_dir_is_graceful",
+   "tests/test_migration.py::test_v1_db_upgrades_in_place",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_rm3.py::test_query_expansion_reaches_synonym_implementation",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/extractors/solidity.py::_body_line_ranges",
+  "file": "engram/extractors/solidity.py",
+  "function": "_body_line_ranges",
+  "gold": [
+   "tests/test_solidity.py::test_solidity_extractor_models_contract_surface",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ }
+]

@@ -1,0 +1,223 @@
+[
+ {
+  "type": "exec_output",
+  "question": "In `engram/retrieve.py`, what exactly does `_query_terms(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "['bm', '25', 'retriever', 'parses', 'camel', 'case']"
+  ],
+  "symbol": "_query_terms",
+  "qid": "exec_output_0"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/c_lang.py`, what exactly does `_address_taken(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "set()"
+  ],
+  "symbol": "_address_taken",
+  "qid": "exec_output_1"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/markdown.py`, what exactly does `_sections_rst([\"alpha\", \"beta\", \"alpha\"])` return? Answer with the Python literal.",
+  "gold": [
+   "[]"
+  ],
+  "symbol": "_sections_rst",
+  "qid": "exec_output_2"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/markdown.py`, what exactly does `_sections_markdown([\"alpha\", \"beta\", \"alpha\"])` return? Answer with the Python literal.",
+  "gold": [
+   "[]"
+  ],
+  "symbol": "_sections_markdown",
+  "qid": "exec_output_3"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/ids.py`, what exactly does `node_key(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "'BM25Retriever_v2 parses camelCase'"
+  ],
+  "symbol": "node_key",
+  "qid": "exec_output_4"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/ids.py`, what exactly does `subtokens(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "['bm', '25', 'retriever', '2', 'parses', 'camel', 'case']"
+  ],
+  "symbol": "subtokens",
+  "qid": "exec_output_5"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/c_lang.py`, what exactly does `_arity(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "1"
+  ],
+  "symbol": "_arity",
+  "qid": "exec_output_6"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/c_lang.py`, what exactly does `_mask_comments_and_strings(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "'BM25Retriever_v2 parses camelCase'"
+  ],
+  "symbol": "_mask_comments_and_strings",
+  "qid": "exec_output_7"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/c_lang.py`, what exactly does `_brace_end(\"BM25Retriever_v2 parses camelCase\", 7)` return? Answer with the Python literal.",
+  "gold": [
+   "32"
+  ],
+  "symbol": "_brace_end",
+  "qid": "exec_output_8"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/export.py`, what exactly does `_cypher_escape(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "'BM25Retriever_v2 parses camelCase'"
+  ],
+  "symbol": "_cypher_escape",
+  "qid": "exec_output_9"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/solidity.py`, what exactly does `_state_decl(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "None"
+  ],
+  "symbol": "_state_decl",
+  "qid": "exec_output_10"
+ },
+ {
+  "type": "exec_output",
+  "question": "In `engram/extractors/solidity.py`, what exactly does `_line_starts(\"BM25Retriever_v2 parses camelCase\")` return? Answer with the Python literal.",
+  "gold": [
+   "[0]"
+  ],
+  "symbol": "_line_starts",
+  "qid": "exec_output_11"
+ },
+ {
+  "type": "call_path",
+  "question": "`main` does not call `detect_and_store` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "build"
+  ],
+  "symbol": "main",
+  "qid": "call_path_12"
+ },
+ {
+  "type": "call_path",
+  "question": "`extract_file` does not call `RawLink` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "extract",
+   "extract"
+  ],
+  "symbol": "extract_file",
+  "qid": "call_path_13"
+ },
+ {
+  "type": "call_path",
+  "question": "`build` does not call `extract` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "extract_file"
+  ],
+  "symbol": "build",
+  "qid": "call_path_14"
+ },
+ {
+  "type": "call_path",
+  "question": "`extract` does not call `ChunkRec` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "make_chunks"
+  ],
+  "symbol": "extract",
+  "qid": "call_path_15"
+ },
+ {
+  "type": "call_path",
+  "question": "`global_pagerank` does not call `ppr_push` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "ppr"
+  ],
+  "symbol": "global_pagerank",
+  "qid": "call_path_16"
+ },
+ {
+  "type": "call_path",
+  "question": "`resolve` does not call `EdgeRec` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "_c_decl_edges",
+   "_resolve_call",
+   "_resolve_import",
+   "_resolve_link",
+   "_similarity_edges"
+  ],
+  "symbol": "resolve",
+  "qid": "call_path_17"
+ },
+ {
+  "type": "call_path",
+  "question": "`insert_chunks` does not call `subtokens` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "token_blob"
+  ],
+  "symbol": "insert_chunks",
+  "qid": "call_path_18"
+ },
+ {
+  "type": "call_path",
+  "question": "`add_note` does not call `subtokens` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "token_blob"
+  ],
+  "symbol": "add_note",
+  "qid": "call_path_19"
+ },
+ {
+  "type": "call_path",
+  "question": "`visit_ClassDef` does not call `EdgeRec` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "_add_contains"
+  ],
+  "symbol": "visit_ClassDef",
+  "qid": "call_path_20"
+ },
+ {
+  "type": "call_path",
+  "question": "`mine` does not call `Commit` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "load_commits"
+  ],
+  "symbol": "mine",
+  "qid": "call_path_21"
+ },
+ {
+  "type": "call_path",
+  "question": "`insert_nodes` does not call `subtokens` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "token_blob"
+  ],
+  "symbol": "insert_nodes",
+  "qid": "call_path_22"
+ },
+ {
+  "type": "call_path",
+  "question": "`query` does not call `ensure_schema` directly, but causes it to run through one intermediate call. Name the intermediate function or method.",
+  "gold": [
+   "log_query"
+  ],
+  "symbol": "query",
+  "qid": "call_path_23"
+ }
+]

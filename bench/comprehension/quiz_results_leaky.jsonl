@@ -1,0 +1,123 @@
+{"qid": "file_of_0", "type": "file_of", "condition": "none", "answer": "UNKNOWN", "gold": ["engram/extractors/__init__.py"], "correct": false}
+{"qid": "file_of_0", "type": "file_of", "condition": "grep", "answer": "engram/extractors/__init__.py", "gold": ["engram/extractors/__init__.py"], "correct": true}
+{"qid": "file_of_0", "type": "file_of", "condition": "engram", "answer": "UNKNOWN", "gold": ["engram/extractors/__init__.py"], "correct": false}
+{"qid": "file_of_1", "type": "file_of", "condition": "none", "answer": "engram/memory.py", "gold": ["engram/memory.py"], "correct": true}
+{"qid": "file_of_1", "type": "file_of", "condition": "grep", "answer": "engram/memory.py", "gold": ["engram/memory.py"], "correct": true}
+{"qid": "file_of_1", "type": "file_of", "condition": "engram", "answer": "engram/memory.py", "gold": ["engram/memory.py"], "correct": true}
+{"qid": "file_of_2", "type": "file_of", "condition": "none", "answer": "engram/store.py", "gold": ["engram/store.py"], "correct": true}
+{"qid": "file_of_2", "type": "file_of", "condition": "grep", "answer": "engram/store.py", "gold": ["engram/store.py"], "correct": true}
+{"qid": "file_of_2", "type": "file_of", "condition": "engram", "answer": "engram/store.py", "gold": ["engram/store.py"], "correct": true}
+{"qid": "file_of_3", "type": "file_of", "condition": "none", "answer": "../../engram/boundary.py", "gold": ["engram/boundary.py"], "correct": true}
+{"qid": "file_of_3", "type": "file_of", "condition": "grep", "answer": "engram/boundary.py", "gold": ["engram/boundary.py"], "correct": true}
+{"qid": "file_of_3", "type": "file_of", "condition": "engram", "answer": "engram/boundary.py", "gold": ["engram/boundary.py"], "correct": true}
+{"qid": "file_of_4", "type": "file_of", "condition": "none", "answer": "engram/extractors/base.py", "gold": ["engram/extractors/base.py"], "correct": true}
+{"qid": "file_of_4", "type": "file_of", "condition": "grep", "answer": "engram/extractors/base.py", "gold": ["engram/extractors/base.py"], "correct": true}
+{"qid": "file_of_4", "type": "file_of", "condition": "engram", "answer": "UNKNOWN", "gold": ["engram/extractors/base.py"], "correct": false}
+{"qid": "file_of_5", "type": "file_of", "condition": "none", "answer": "engram/mcp.py", "gold": ["engram/mcp.py"], "correct": true}
+{"qid": "file_of_5", "type": "file_of", "condition": "grep", "answer": "engram/mcp.py", "gold": ["engram/mcp.py"], "correct": true}
+{"qid": "file_of_5", "type": "file_of", "condition": "engram", "answer": "engram/mcp.py", "gold": ["engram/mcp.py"], "correct": true}
+{"qid": "file_of_6", "type": "file_of", "condition": "none", "answer": "engram/ids.py", "gold": ["engram/ids.py"], "correct": true}
+{"qid": "file_of_6", "type": "file_of", "condition": "grep", "answer": "engram/ids.py", "gold": ["engram/ids.py"], "correct": true}
+{"qid": "file_of_6", "type": "file_of", "condition": "engram", "answer": "engram/ids.py", "gold": ["engram/ids.py"], "correct": true}
+{"qid": "file_of_7", "type": "file_of", "condition": "none", "answer": "`../../engram/ids.py`", "gold": ["engram/ids.py"], "correct": true}
+{"qid": "file_of_7", "type": "file_of", "condition": "grep", "answer": "engram/ids.py", "gold": ["engram/ids.py"], "correct": true}
+{"qid": "file_of_7", "type": "file_of", "condition": "engram", "answer": "UNKNOWN", "gold": ["engram/ids.py"], "correct": false}
+{"qid": "file_of_8", "type": "file_of", "condition": "none", "answer": "engram/extractors/base.py", "gold": ["engram/extractors/base.py"], "correct": true}
+{"qid": "file_of_8", "type": "file_of", "condition": "grep", "answer": "engram/extractors/base.py", "gold": ["engram/extractors/base.py"], "correct": true}
+{"qid": "file_of_8", "type": "file_of", "condition": "engram", "answer": "engram/extractors/base.py", "gold": ["engram/extractors/base.py"], "correct": true}
+{"qid": "file_of_9", "type": "file_of", "condition": "none", "answer": "engram/graphops.py", "gold": ["engram/graphops.py"], "correct": true}
+{"qid": "file_of_9", "type": "file_of", "condition": "grep", "answer": "engram/graphops.py", "gold": ["engram/graphops.py"], "correct": true}
+{"qid": "file_of_9", "type": "file_of", "condition": "engram", "answer": "engram/graphops.py", "gold": ["engram/graphops.py"], "correct": true}
+{"qid": "callee_10", "type": "callee", "condition": "none", "answer": "_nodes_edges", "gold": ["_nodes_edges"], "correct": true}
+{"qid": "callee_10", "type": "callee", "condition": "grep", "answer": "_nodes_edges", "gold": ["_nodes_edges"], "correct": true}
+{"qid": "callee_10", "type": "callee", "condition": "engram", "answer": "UNKNOWN", "gold": ["_nodes_edges"], "correct": false}
+{"qid": "callee_11", "type": "callee", "condition": "none", "answer": "louvain", "gold": ["cohesion_scores", "label_communities", "louvain", "stabilize_communities"], "correct": true}
+{"qid": "callee_11", "type": "callee", "condition": "grep", "answer": "louvain", "gold": ["cohesion_scores", "label_communities", "louvain", "stabilize_communities"], "correct": true}
+{"qid": "callee_11", "type": "callee", "condition": "engram", "answer": "UNKNOWN", "gold": ["cohesion_scores", "label_communities", "louvain", "stabilize_communities"], "correct": false}
+{"qid": "callee_12", "type": "callee", "condition": "none", "answer": "handle", "gold": ["handle"], "correct": true}
+{"qid": "callee_12", "type": "callee", "condition": "grep", "answer": "handle", "gold": ["handle"], "correct": true}
+{"qid": "callee_12", "type": "callee", "condition": "engram", "answer": "handle", "gold": ["handle"], "correct": true}
+{"qid": "callee_13", "type": "callee", "condition": "none", "answer": "subtokens", "gold": ["subtokens"], "correct": true}
+{"qid": "callee_13", "type": "callee", "condition": "grep", "answer": "subtokens", "gold": ["subtokens"], "correct": true}
+{"qid": "callee_13", "type": "callee", "condition": "engram", "answer": "`subtokens`", "gold": ["subtokens"], "correct": true}
+{"qid": "callee_14", "type": "callee", "condition": "none", "answer": "scan", "gold": ["BuildStats", "Graph", "Linker", "Store", "default_db_path", "detect_and_store", "extract_cautions", "extract_file", "mine", "read_text", "scan", "scan_boundary", "sha256_file"], "correct": true}
+{"qid": "callee_14", "type": "callee", "condition": "grep", "answer": "`touch_build_stamp`", "gold": ["BuildStats", "Graph", "Linker", "Store", "default_db_path", "detect_and_store", "extract_cautions", "extract_file", "mine", "read_text", "scan", "scan_boundary", "sha256_file"], "correct": false}
+{"qid": "callee_14", "type": "callee", "condition": "engram", "answer": "scan", "gold": ["BuildStats", "Graph", "Linker", "Store", "default_db_path", "detect_and_store", "extract_cautions", "extract_file", "mine", "read_text", "scan", "scan_boundary", "sha256_file"], "correct": true}
+{"qid": "callee_15", "type": "callee", "condition": "none", "answer": "ChunkRec", "gold": ["ChunkRec"], "correct": true}
+{"qid": "callee_15", "type": "callee", "condition": "grep", "answer": "`ChunkRec`", "gold": ["ChunkRec"], "correct": true}
+{"qid": "callee_15", "type": "callee", "condition": "engram", "answer": "UNKNOWN", "gold": ["ChunkRec"], "correct": false}
+{"qid": "callee_16", "type": "callee", "condition": "none", "answer": "`_load_ignore_globs`", "gold": ["ScanResult", "ScannedFile", "_ignored", "_load_ignore_globs", "_sensitive"], "correct": true}
+{"qid": "callee_16", "type": "callee", "condition": "grep", "answer": "`_load_ignore_globs`", "gold": ["ScanResult", "ScannedFile", "_ignored", "_load_ignore_globs", "_sensitive"], "correct": true}
+{"qid": "callee_16", "type": "callee", "condition": "engram", "answer": "`_load_ignore_globs`", "gold": ["ScanResult", "ScannedFile", "_ignored", "_load_ignore_globs", "_sensitive"], "correct": true}
+{"qid": "callee_17", "type": "callee", "condition": "none", "answer": "_resolve_import", "gold": ["_c_decl_edges", "_resolve_call", "_resolve_import", "_resolve_link", "_similarity_edges"], "correct": true}
+{"qid": "callee_17", "type": "callee", "condition": "grep", "answer": "`_resolve_import`", "gold": ["_c_decl_edges", "_resolve_call", "_resolve_import", "_resolve_link", "_similarity_edges"], "correct": true}
+{"qid": "callee_17", "type": "callee", "condition": "engram", "answer": "`_resolve_call`", "gold": ["_c_decl_edges", "_resolve_call", "_resolve_import", "_resolve_link", "_similarity_edges"], "correct": true}
+{"qid": "callee_18", "type": "callee", "condition": "none", "answer": "_best_node", "gold": ["_best_node"], "correct": true}
+{"qid": "callee_18", "type": "callee", "condition": "grep", "answer": "`_best_node`", "gold": ["_best_node"], "correct": true}
+{"qid": "callee_18", "type": "callee", "condition": "engram", "answer": "UNKNOWN", "gold": ["_best_node"], "correct": false}
+{"qid": "callee_19", "type": "callee", "condition": "none", "answer": "`_git`", "gold": ["Commit", "_git"], "correct": true}
+{"qid": "callee_19", "type": "callee", "condition": "grep", "answer": "_git", "gold": ["Commit", "_git"], "correct": true}
+{"qid": "callee_19", "type": "callee", "condition": "engram", "answer": "`_git`", "gold": ["Commit", "_git"], "correct": true}
+{"qid": "caller_20", "type": "caller", "condition": "none", "answer": "Retriever.query", "gold": ["query"], "correct": true}
+{"qid": "caller_20", "type": "caller", "condition": "grep", "answer": "query", "gold": ["query"], "correct": true}
+{"qid": "caller_20", "type": "caller", "condition": "engram", "answer": "UNKNOWN", "gold": ["query"], "correct": false}
+{"qid": "caller_21", "type": "caller", "condition": "none", "answer": "main", "gold": ["main"], "correct": true}
+{"qid": "caller_21", "type": "caller", "condition": "grep", "answer": "main", "gold": ["main"], "correct": true}
+{"qid": "caller_21", "type": "caller", "condition": "engram", "answer": "UNKNOWN", "gold": ["main"], "correct": false}
+{"qid": "caller_22", "type": "caller", "condition": "none", "answer": "generate", "gold": ["__init__", "build", "generate", "test_graph_reuses_persisted_adjacency_cache", "test_ppr_properties", "test_push_ppr_agrees_with_power_iteration_on_top_nodes", "test_push_ppr_scales_on_large_local_query", "test_shortest_path"], "correct": true}
+{"qid": "caller_22", "type": "caller", "condition": "grep", "answer": "`generate`", "gold": ["__init__", "build", "generate", "test_graph_reuses_persisted_adjacency_cache", "test_ppr_properties", "test_push_ppr_agrees_with_power_iteration_on_top_nodes", "test_push_ppr_scales_on_large_local_query", "test_shortest_path"], "correct": true}
+{"qid": "caller_22", "type": "caller", "condition": "engram", "answer": "engram/pipeline.py::build", "gold": ["__init__", "build", "generate", "test_graph_reuses_persisted_adjacency_cache", "test_ppr_properties", "test_push_ppr_agrees_with_power_iteration_on_top_nodes", "test_push_ppr_scales_on_large_local_query", "test_shortest_path"], "correct": true}
+{"qid": "caller_23", "type": "caller", "condition": "none", "answer": "build", "gold": ["build", "test_solidity_file_is_discovered_as_code"], "correct": true}
+{"qid": "caller_23", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["build", "test_solidity_file_is_discovered_as_code"], "correct": false}
+{"qid": "caller_23", "type": "caller", "condition": "engram", "answer": "build", "gold": ["build", "test_solidity_file_is_discovered_as_code"], "correct": true}
+{"qid": "caller_24", "type": "caller", "condition": "none", "answer": "main", "gold": ["_call_tool", "main", "test_lessons_includes_corrections_and_notes", "test_query_log_and_feedback"], "correct": true}
+{"qid": "caller_24", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["_call_tool", "main", "test_lessons_includes_corrections_and_notes", "test_query_log_and_feedback"], "correct": false}
+{"qid": "caller_24", "type": "caller", "condition": "engram", "answer": "UNKNOWN", "gold": ["_call_tool", "main", "test_lessons_includes_corrections_and_notes", "test_query_log_and_feedback"], "correct": false}
+{"qid": "caller_25", "type": "caller", "condition": "none", "answer": "test_export_graphml_is_valid_xml", "gold": ["test_export_graphml_is_valid_xml"], "correct": true}
+{"qid": "caller_25", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["test_export_graphml_is_valid_xml"], "correct": false}
+{"qid": "caller_25", "type": "caller", "condition": "engram", "answer": "UNKNOWN", "gold": ["test_export_graphml_is_valid_xml"], "correct": false}
+{"qid": "caller_26", "type": "caller", "condition": "none", "answer": "extract", "gold": ["extract"], "correct": true}
+{"qid": "caller_26", "type": "caller", "condition": "grep", "answer": "extract", "gold": ["extract"], "correct": true}
+{"qid": "caller_26", "type": "caller", "condition": "engram", "answer": "engram/extractors/c_lang.py::extract", "gold": ["extract"], "correct": true}
+{"qid": "caller_27", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["__main__.py", "cli.py", "run_swe.py", "summarize.py"], "correct": false}
+{"qid": "caller_27", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["__main__.py", "cli.py", "run_swe.py", "summarize.py"], "correct": false}
+{"qid": "caller_27", "type": "caller", "condition": "engram", "answer": "UNKNOWN", "gold": ["__main__.py", "cli.py", "run_swe.py", "summarize.py"], "correct": false}
+{"qid": "caller_28", "type": "caller", "condition": "none", "answer": "detect_and_store", "gold": ["detect_and_store", "test_stabilize_communities_reuses_previous_ids_and_labels"], "correct": true}
+{"qid": "caller_28", "type": "caller", "condition": "grep", "answer": "detect_and_store", "gold": ["detect_and_store", "test_stabilize_communities_reuses_previous_ids_and_labels"], "correct": true}
+{"qid": "caller_28", "type": "caller", "condition": "engram", "answer": "detect_and_store", "gold": ["detect_and_store", "test_stabilize_communities_reuses_previous_ids_and_labels"], "correct": true}
+{"qid": "caller_29", "type": "caller", "condition": "none", "answer": "mine", "gold": ["mine"], "correct": true}
+{"qid": "caller_29", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["mine"], "correct": false}
+{"qid": "caller_29", "type": "caller", "condition": "engram", "answer": "UNKNOWN", "gold": ["mine"], "correct": false}
+{"qid": "param_default_30", "type": "param_default", "condition": "none", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_30", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_30", "type": "param_default", "condition": "engram", "answer": "`None`", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_31", "type": "param_default", "condition": "none", "answer": "400", "gold": ["400", "400"], "correct": true}
+{"qid": "param_default_31", "type": "param_default", "condition": "grep", "answer": "400", "gold": ["400", "400"], "correct": true}
+{"qid": "param_default_31", "type": "param_default", "condition": "engram", "answer": "400", "gold": ["400", "400"], "correct": true}
+{"qid": "param_default_32", "type": "param_default", "condition": "none", "answer": "12", "gold": ["12", "12"], "correct": true}
+{"qid": "param_default_32", "type": "param_default", "condition": "grep", "answer": "12", "gold": ["12", "12"], "correct": true}
+{"qid": "param_default_32", "type": "param_default", "condition": "engram", "answer": "12", "gold": ["12", "12"], "correct": true}
+{"qid": "param_default_33", "type": "param_default", "condition": "none", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_33", "type": "param_default", "condition": "grep", "answer": "`None`", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_33", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_34", "type": "param_default", "condition": "none", "answer": "0.85", "gold": ["0.85", "0.85"], "correct": true}
+{"qid": "param_default_34", "type": "param_default", "condition": "grep", "answer": "0.85", "gold": ["0.85", "0.85"], "correct": true}
+{"qid": "param_default_34", "type": "param_default", "condition": "engram", "answer": "0.85", "gold": ["0.85", "0.85"], "correct": true}
+{"qid": "param_default_35", "type": "param_default", "condition": "none", "answer": "10", "gold": ["10", "10"], "correct": true}
+{"qid": "param_default_35", "type": "param_default", "condition": "grep", "answer": "10", "gold": ["10", "10"], "correct": true}
+{"qid": "param_default_35", "type": "param_default", "condition": "engram", "answer": "10", "gold": ["10", "10"], "correct": true}
+{"qid": "param_default_36", "type": "param_default", "condition": "none", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_36", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_36", "type": "param_default", "condition": "engram", "answer": "`None`", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_37", "type": "param_default", "condition": "none", "answer": "2500", "gold": ["2500", "2500"], "correct": true}
+{"qid": "param_default_37", "type": "param_default", "condition": "grep", "answer": "2500", "gold": ["2500", "2500"], "correct": true}
+{"qid": "param_default_37", "type": "param_default", "condition": "engram", "answer": "2500", "gold": ["2500", "2500"], "correct": true}
+{"qid": "param_default_38", "type": "param_default", "condition": "none", "answer": "`None`", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_38", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_38", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_39", "type": "param_default", "condition": "none", "answer": "25", "gold": ["25", "25"], "correct": true}
+{"qid": "param_default_39", "type": "param_default", "condition": "grep", "answer": "25", "gold": ["25", "25"], "correct": true}
+{"qid": "param_default_39", "type": "param_default", "condition": "engram", "answer": "25", "gold": ["25", "25"], "correct": true}
+{"qid": "raise_type_40", "type": "raise_type", "condition": "none", "answer": "RuntimeError", "gold": ["RuntimeError"], "correct": true}
+{"qid": "raise_type_40", "type": "raise_type", "condition": "grep", "answer": "RuntimeError", "gold": ["RuntimeError"], "correct": true}
+{"qid": "raise_type_40", "type": "raise_type", "condition": "engram", "answer": "RuntimeError", "gold": ["RuntimeError"], "correct": true}

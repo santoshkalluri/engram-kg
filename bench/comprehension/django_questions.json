@@ -1,0 +1,490 @@
+[
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `Value` defined?",
+  "gold": [
+   "django/db/models/expressions.py"
+  ],
+  "symbol": "Value",
+  "qid": "file_of_0"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `InlineFieldset` defined?",
+  "gold": [
+   "django/contrib/admin/helpers.py"
+  ],
+  "symbol": "InlineFieldset",
+  "qid": "file_of_1"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the method `change_aliases` defined?",
+  "gold": [
+   "django/db/models/sql/query.py"
+  ],
+  "symbol": "change_aliases",
+  "qid": "file_of_2"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the method `item_enclosures` defined?",
+  "gold": [
+   "django/contrib/syndication/views.py"
+  ],
+  "symbol": "item_enclosures",
+  "qid": "file_of_3"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `CIEmailField` defined?",
+  "gold": [
+   "django/contrib/postgres/fields/citext.py"
+  ],
+  "symbol": "CIEmailField",
+  "qid": "file_of_4"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `CryptoExtension` defined?",
+  "gold": [
+   "django/contrib/postgres/operations.py"
+  ],
+  "symbol": "CryptoExtension",
+  "qid": "file_of_5"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the method `swappable_setting` defined?",
+  "gold": [
+   "django/db/models/fields/related.py"
+  ],
+  "symbol": "swappable_setting",
+  "qid": "file_of_6"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the function `get_available_image_extensions` defined?",
+  "gold": [
+   "django/core/validators.py"
+  ],
+  "symbol": "get_available_image_extensions",
+  "qid": "file_of_7"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the class `DummyDatabaseFeatures` defined?",
+  "gold": [
+   "django/db/backends/dummy/features.py"
+  ],
+  "symbol": "DummyDatabaseFeatures",
+  "qid": "file_of_8"
+ },
+ {
+  "type": "file_of",
+  "question": "In which file (relative path) is the method `apply_select_related` defined?",
+  "gold": [
+   "django/contrib/admin/views/main.py"
+  ],
+  "symbol": "apply_select_related",
+  "qid": "file_of_9"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `timesince` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "avoid_wrapping",
+   "gettext",
+   "is_aware"
+  ],
+  "symbol": "timesince",
+  "qid": "callee_10"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `TextField` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "gettext_lazy"
+  ],
+  "symbol": "TextField",
+  "qid": "callee_11"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `render_value_in_context` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "conditional_escape",
+   "localize",
+   "template_localtime"
+  ],
+  "symbol": "render_value_in_context",
+  "qid": "callee_12"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `dismissRelatedLookupPopup` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "windowname_to_id"
+  ],
+  "symbol": "dismissRelatedLookupPopup",
+  "qid": "callee_13"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `PercentRank` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "FloatField"
+  ],
+  "symbol": "PercentRank",
+  "qid": "callee_14"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `apnumber` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "gettext"
+  ],
+  "symbol": "apnumber",
+  "qid": "callee_15"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `lower` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "stringfilter"
+  ],
+  "symbol": "lower",
+  "qid": "callee_16"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `lazy_related_operation` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "make_model_tuple",
+   "resolve_relation"
+  ],
+  "symbol": "lazy_related_operation",
+  "qid": "callee_17"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `add_external_dependencies` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "check_key"
+  ],
+  "symbol": "add_external_dependencies",
+  "qid": "callee_18"
+ },
+ {
+  "type": "callee",
+  "question": "Name one function or method that `execute_sql_flush` directly calls (from this codebase, not stdlib).",
+  "gold": [
+   "atomic"
+  ],
+  "symbol": "execute_sql_flush",
+  "qid": "callee_19"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `EmptyManager`.",
+  "gold": [
+   "AnonymousUser",
+   "test_create_model_add_field",
+   "test_create_model_alter_field",
+   "test_create_model_remove_field",
+   "test_create_model_rename_field",
+   "test_create_rename_model"
+  ],
+  "symbol": "EmptyManager",
+  "qid": "caller_20"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `get_inline_formsets`.",
+  "gold": [
+   "_changeform_view"
+  ],
+  "symbol": "get_inline_formsets",
+  "qid": "caller_21"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `decoder`.",
+  "gold": [
+   "base.py"
+  ],
+  "symbol": "decoder",
+  "qid": "caller_22"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `ConnectionDoesNotExist`.",
+  "gold": [
+   "ensure_defaults",
+   "prepare_test_settings"
+  ],
+  "symbol": "ConnectionDoesNotExist",
+  "qid": "caller_23"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `timesince`.",
+  "gold": [
+   "test_date_objects",
+   "test_different_timezones",
+   "test_display_first_unit",
+   "test_display_second_before_first",
+   "test_equal_datetimes",
+   "test_ignore_microseconds_and_seconds",
+   "test_leap_year",
+   "test_leap_year_new_years_eve",
+   "test_multiple_units",
+   "test_naive_datetime_with_tzinfo_attribute",
+   "test_other_units",
+   "test_thousand_years_ago",
+   "timesince_filter",
+   "timeuntil"
+  ],
+  "symbol": "timesince",
+  "qid": "caller_24"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `get_ns_resolver`.",
+  "gold": [
+   "reverse"
+  ],
+  "symbol": "get_ns_resolver",
+  "qid": "caller_25"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `GeoIP2`.",
+  "gold": [
+   "open"
+  ],
+  "symbol": "GeoIP2",
+  "qid": "caller_26"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `RangeMaxValueValidator`.",
+  "gold": [
+   "test_max"
+  ],
+  "symbol": "RangeMaxValueValidator",
+  "qid": "caller_27"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `iriencode`.",
+  "gold": [
+   "test_unicode",
+   "test_urlencoded"
+  ],
+  "symbol": "iriencode",
+  "qid": "caller_28"
+ },
+ {
+  "type": "caller",
+  "question": "Name one function or method in this codebase that directly calls `int_output`.",
+  "gold": [
+   "ds.py",
+   "geom.py",
+   "raster.py",
+   "srs.py"
+  ],
+  "symbol": "int_output",
+  "qid": "caller_29"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/test/testcases.py`, what is the default value of the parameter `response` of `assertTemplateNotUsed`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "assertTemplateNotUsed",
+  "qid": "param_default_30"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/utils/translation/__init__.py`, what is the default value of the parameter `number` of `ngettext_lazy`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "ngettext_lazy",
+  "qid": "param_default_31"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/contrib/staticfiles/checks.py`, what is the default value of the parameter `app_configs` of `check_finders`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "check_finders",
+  "qid": "param_default_32"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/contrib/admin/options.py`, what is the default value of the parameter `obj` of `get_readonly_fields`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "get_readonly_fields",
+  "qid": "param_default_33"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/contrib/gis/gdal/prototypes/generation.py`, what is the default value of the parameter `errcheck` of `voidptr_output`? Answer with just the value.",
+  "gold": [
+   "True",
+   "True"
+  ],
+  "symbol": "voidptr_output",
+  "qid": "param_default_34"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/test/testcases.py`, what is the default value of the parameter `msg` of `assertJSONEqual`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "assertJSONEqual",
+  "qid": "param_default_35"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/contrib/gis/gdal/field.py`, what is the default value of the parameter `is_64` of `as_int`? Answer with just the value.",
+  "gold": [
+   "False",
+   "False"
+  ],
+  "symbol": "as_int",
+  "qid": "param_default_36"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/contrib/auth/password_validation.py`, what is the default value of the parameter `password_validators` of `password_validators_help_texts`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "password_validators_help_texts",
+  "qid": "param_default_37"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/utils/version.py`, what is the default value of the parameter `version` of `get_docs_version`? Answer with just the value.",
+  "gold": [
+   "None",
+   "None"
+  ],
+  "symbol": "get_docs_version",
+  "qid": "param_default_38"
+ },
+ {
+  "type": "param_default",
+  "question": "In `django/db/models/sql/subqueries.py`, what is the default value of the parameter `raw` of `insert_values`? Answer with just the value.",
+  "gold": [
+   "False",
+   "False"
+  ],
+  "symbol": "insert_values",
+  "qid": "param_default_39"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `get_field_by_name` explicitly raise?",
+  "gold": [
+   "ValueError"
+  ],
+  "symbol": "get_field_by_name",
+  "qid": "raise_type_40"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `unparsed_entity_decl` explicitly raise?",
+  "gold": [
+   "EntitiesForbidden"
+  ],
+  "symbol": "unparsed_entity_decl",
+  "qid": "raise_type_41"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `validate_no_atomic_block` explicitly raise?",
+  "gold": [
+   "TransactionManagementError"
+  ],
+  "symbol": "validate_no_atomic_block",
+  "qid": "raise_type_42"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `try_transform` explicitly raise?",
+  "gold": [
+   "FieldError"
+  ],
+  "symbol": "try_transform",
+  "qid": "raise_type_43"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `validate_name` explicitly raise?",
+  "gold": [
+   "CommandError"
+  ],
+  "symbol": "validate_name",
+  "qid": "raise_type_44"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `fixture_dirs` explicitly raise?",
+  "gold": [
+   "ImproperlyConfigured"
+  ],
+  "symbol": "fixture_dirs",
+  "qid": "raise_type_45"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `html_safe` explicitly raise?",
+  "gold": [
+   "ValueError"
+  ],
+  "symbol": "html_safe",
+  "qid": "raise_type_46"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `expand_to_include` explicitly raise?",
+  "gold": [
+   "GDALException"
+  ],
+  "symbol": "expand_to_include",
+  "qid": "raise_type_47"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `select_for_update` explicitly raise?",
+  "gold": [
+   "ValueError"
+  ],
+  "symbol": "select_for_update",
+  "qid": "raise_type_48"
+ },
+ {
+  "type": "raise_type",
+  "question": "What exception type does `watch_file` explicitly raise?",
+  "gold": [
+   "ValueError"
+  ],
+  "symbol": "watch_file",
+  "qid": "raise_type_49"
+ }
+]

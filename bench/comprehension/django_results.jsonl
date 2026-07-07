@@ -1,0 +1,150 @@
+{"qid": "file_of_0", "type": "file_of", "condition": "none", "answer": "django/db/models/expressions.py", "gold": ["django/db/models/expressions.py"], "correct": true}
+{"qid": "file_of_0", "type": "file_of", "condition": "grep", "answer": "UNKNOWN", "gold": ["django/db/models/expressions.py"], "correct": false}
+{"qid": "file_of_0", "type": "file_of", "condition": "engram", "answer": "django/db/models/expressions.py", "gold": ["django/db/models/expressions.py"], "correct": true}
+{"qid": "file_of_1", "type": "file_of", "condition": "none", "answer": "UNKNOWN", "gold": ["django/contrib/admin/helpers.py"], "correct": false}
+{"qid": "file_of_1", "type": "file_of", "condition": "grep", "answer": "django/contrib/admin/helpers.py", "gold": ["django/contrib/admin/helpers.py"], "correct": true}
+{"qid": "file_of_1", "type": "file_of", "condition": "engram", "answer": "django/contrib/admin/helpers.py", "gold": ["django/contrib/admin/helpers.py"], "correct": true}
+{"qid": "file_of_2", "type": "file_of", "condition": "none", "answer": "UNKNOWN", "gold": ["django/db/models/sql/query.py"], "correct": false}
+{"qid": "file_of_2", "type": "file_of", "condition": "grep", "answer": "django/db/models/sql/query.py", "gold": ["django/db/models/sql/query.py"], "correct": true}
+{"qid": "file_of_2", "type": "file_of", "condition": "engram", "answer": "django/db/models/sql/query.py", "gold": ["django/db/models/sql/query.py"], "correct": true}
+{"qid": "file_of_3", "type": "file_of", "condition": "none", "answer": "Let me search for the `item_enclosures` method in the codebase by examining the Django syndication module.\n\nSince this is a Django codebase and `item_enclosures` is a method related to RSS/Atom feed generation, it's likely in the syndication feeds module. Let me check the standard location.\n\nBased o", "gold": ["django/contrib/syndication/views.py"], "correct": true}
+{"qid": "file_of_3", "type": "file_of", "condition": "grep", "answer": "`django/contrib/syndication/views.py`", "gold": ["django/contrib/syndication/views.py"], "correct": true}
+{"qid": "file_of_3", "type": "file_of", "condition": "engram", "answer": "django/contrib/syndication/views.py", "gold": ["django/contrib/syndication/views.py"], "correct": true}
+{"qid": "file_of_4", "type": "file_of", "condition": "none", "answer": "django/db/models/fields/email.py", "gold": ["django/contrib/postgres/fields/citext.py"], "correct": false}
+{"qid": "file_of_4", "type": "file_of", "condition": "grep", "answer": "django/contrib/postgres/fields/citext.py", "gold": ["django/contrib/postgres/fields/citext.py"], "correct": true}
+{"qid": "file_of_4", "type": "file_of", "condition": "engram", "answer": "django/contrib/postgres/fields/citext.py", "gold": ["django/contrib/postgres/fields/citext.py"], "correct": true}
+{"qid": "file_of_5", "type": "file_of", "condition": "none", "answer": "UNKNOWN", "gold": ["django/contrib/postgres/operations.py"], "correct": false}
+{"qid": "file_of_5", "type": "file_of", "condition": "grep", "answer": "django/contrib/postgres/operations.py", "gold": ["django/contrib/postgres/operations.py"], "correct": true}
+{"qid": "file_of_5", "type": "file_of", "condition": "engram", "answer": "django/contrib/postgres/operations.py", "gold": ["django/contrib/postgres/operations.py"], "correct": true}
+{"qid": "file_of_6", "type": "file_of", "condition": "none", "answer": "UNKNOWN\n\nI don't have direct access to search tools (Grep is not available in this session) and LSP requires a valid file path. Without the ability to search the codebase directly, I cannot determine the file where `swappable_setting` is defined.", "gold": ["django/db/models/fields/related.py"], "correct": false}
+{"qid": "file_of_6", "type": "file_of", "condition": "grep", "answer": "./django/db/models/fields/related.py", "gold": ["django/db/models/fields/related.py"], "correct": true}
+{"qid": "file_of_6", "type": "file_of", "condition": "engram", "answer": "django/db/models/fields/related.py", "gold": ["django/db/models/fields/related.py"], "correct": true}
+{"qid": "file_of_7", "type": "file_of", "condition": "none", "answer": "Looking through the Django codebase for the function `get_available_image_extensions`:\n\nUNKNOWN", "gold": ["django/core/validators.py"], "correct": false}
+{"qid": "file_of_7", "type": "file_of", "condition": "grep", "answer": "./django/core/validators.py", "gold": ["django/core/validators.py"], "correct": true}
+{"qid": "file_of_7", "type": "file_of", "condition": "engram", "answer": "django/core/validators.py", "gold": ["django/core/validators.py"], "correct": true}
+{"qid": "file_of_8", "type": "file_of", "condition": "none", "answer": "I'll search the codebase for the `DummyDatabaseFeatures` class definition using graphify.\n\nFirst, let me check if a graph already exists:\n\n```bash\nif [ -f graphify-out/graph.json ]; then\n  echo \"Graph exists\"\nelse\n  echo \"No graph\"\nfi\n```\n\nIf no graph exists, I'll need to build one. Let me proceed w", "gold": ["django/db/backends/dummy/features.py"], "correct": false}
+{"qid": "file_of_8", "type": "file_of", "condition": "grep", "answer": "django/db/backends/dummy/features.py", "gold": ["django/db/backends/dummy/features.py"], "correct": true}
+{"qid": "file_of_8", "type": "file_of", "condition": "engram", "answer": "django/db/backends/dummy/features.py", "gold": ["django/db/backends/dummy/features.py"], "correct": true}
+{"qid": "file_of_9", "type": "file_of", "condition": "none", "answer": "(timeout)", "gold": ["django/contrib/admin/views/main.py"], "correct": false}
+{"qid": "file_of_9", "type": "file_of", "condition": "grep", "answer": "django/contrib/admin/views/main.py", "gold": ["django/contrib/admin/views/main.py"], "correct": true}
+{"qid": "file_of_9", "type": "file_of", "condition": "engram", "answer": "django/contrib/admin/views/main.py", "gold": ["django/contrib/admin/views/main.py"], "correct": true}
+{"qid": "callee_10", "type": "callee", "condition": "none", "answer": "UNKNOWN", "gold": ["avoid_wrapping", "gettext", "is_aware"], "correct": false}
+{"qid": "callee_10", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["avoid_wrapping", "gettext", "is_aware"], "correct": false}
+{"qid": "callee_10", "type": "callee", "condition": "engram", "answer": "is_aware", "gold": ["avoid_wrapping", "gettext", "is_aware"], "correct": true}
+{"qid": "callee_11", "type": "callee", "condition": "none", "answer": "UNKNOWN", "gold": ["gettext_lazy"], "correct": false}
+{"qid": "callee_11", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["gettext_lazy"], "correct": false}
+{"qid": "callee_11", "type": "callee", "condition": "engram", "answer": "gettext_lazy", "gold": ["gettext_lazy"], "correct": true}
+{"qid": "callee_12", "type": "callee", "condition": "none", "answer": "I need to query the existing Django graph to find what `render_value_in_context` calls.\n\n```bash\ngraphify query \"what does render_value_in_context call\"\n```\n\nHowever, since I don't have direct file access to execute this, let me check if a graph already exists and query it using the graphify skill p", "gold": ["conditional_escape", "localize", "template_localtime"], "correct": false}
+{"qid": "callee_12", "type": "callee", "condition": "grep", "answer": "Looking at the grep results provided, `render_value_in_context` is defined at `./django/template/base.py:962`. I can see it's imported in multiple files and used to render values. Based on standard Django template rendering patterns and the function name, `render_value_in_context` directly calls:\n\n*", "gold": ["conditional_escape", "localize", "template_localtime"], "correct": false}
+{"qid": "callee_12", "type": "callee", "condition": "engram", "answer": "`conditional_escape`", "gold": ["conditional_escape", "localize", "template_localtime"], "correct": true}
+{"qid": "callee_13", "type": "callee", "condition": "none", "answer": "UNKNOWN", "gold": ["windowname_to_id"], "correct": false}
+{"qid": "callee_13", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["windowname_to_id"], "correct": false}
+{"qid": "callee_13", "type": "callee", "condition": "engram", "answer": "windowname_to_id", "gold": ["windowname_to_id"], "correct": true}
+{"qid": "callee_14", "type": "callee", "condition": "none", "answer": "(timeout)", "gold": ["FloatField"], "correct": false}
+{"qid": "callee_14", "type": "callee", "condition": "grep", "answer": "I apologize for the difficulty accessing the file. Based on the grep results provided showing that `PercentRank` inherits from `Func` at line 93 of `./django/db/models/functions/window.py`, I would need to read that file to determine what methods it directly calls. \n\nCould you run:\n```bash\ngrep -A 2", "gold": ["FloatField"], "correct": false}
+{"qid": "callee_14", "type": "callee", "condition": "engram", "answer": "FloatField", "gold": ["FloatField"], "correct": true}
+{"qid": "callee_15", "type": "callee", "condition": "none", "answer": "Checking for existing graph and running query...\n\n```bash\nif [ -f graphify-out/graph.json ]; then\n  graphify query \"Where is apnumber defined and what does it call?\"\nelse\n  echo \"No graph found - need to build first\"\nfi\n```\n\nLet me check the current state:\n\n```bash\nls -la graphify-out/ 2>/dev/null |", "gold": ["gettext"], "correct": false}
+{"qid": "callee_15", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["gettext"], "correct": false}
+{"qid": "callee_15", "type": "callee", "condition": "engram", "answer": "`gettext` (from `django/utils/translation`)", "gold": ["gettext"], "correct": true}
+{"qid": "callee_16", "type": "callee", "condition": "none", "answer": "Looking at the instructions, I should check if a graph already exists for this Django codebase. Let me query the existing graph to find what the `lower` function directly calls.\n\n```bash\nif [ -f graphify-out/graph.json ]; then\n  echo \"Graph exists\"\nelse\n  echo \"No graph found\"\nfi\n```\n\nSince I need t", "gold": ["stringfilter"], "correct": false}
+{"qid": "callee_16", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["stringfilter"], "correct": false}
+{"qid": "callee_16", "type": "callee", "condition": "engram", "answer": "stringfilter", "gold": ["stringfilter"], "correct": true}
+{"qid": "callee_17", "type": "callee", "condition": "none", "answer": "UNKNOWN", "gold": ["make_model_tuple", "resolve_relation"], "correct": false}
+{"qid": "callee_17", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["make_model_tuple", "resolve_relation"], "correct": false}
+{"qid": "callee_17", "type": "callee", "condition": "engram", "answer": "`resolve_relation`", "gold": ["make_model_tuple", "resolve_relation"], "correct": true}
+{"qid": "callee_18", "type": "callee", "condition": "none", "answer": "UNKNOWN", "gold": ["check_key"], "correct": false}
+{"qid": "callee_18", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["check_key"], "correct": false}
+{"qid": "callee_18", "type": "callee", "condition": "engram", "answer": "check_key", "gold": ["check_key"], "correct": true}
+{"qid": "callee_19", "type": "callee", "condition": "none", "answer": "Checking for existing graph in `graphify-out/graph.json`...\n\nSince a graph may already exist from prior work, let me query it directly for information about `execute_sql_flush`:\n\n```bash\nif [ -f graphify-out/.graphify_python ]; then\n    PYTHON=$(cat graphify-out/.graphify_python)\nelse\n    PYTHON=\"py", "gold": ["atomic"], "correct": false}
+{"qid": "callee_19", "type": "callee", "condition": "grep", "answer": "UNKNOWN", "gold": ["atomic"], "correct": false}
+{"qid": "callee_19", "type": "callee", "condition": "engram", "answer": "`atomic`", "gold": ["atomic"], "correct": true}
+{"qid": "caller_20", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["AnonymousUser", "test_create_model_add_field", "test_create_model_alter_field", "test_create_model_remove_field", "test_create_model_rename_field", "test_create_rename_model"], "correct": false}
+{"qid": "caller_20", "type": "caller", "condition": "grep", "answer": "UNKNOWN\n\nThe grep results show where `EmptyManager` is called (lines 371-372 in `django/contrib/auth/models.py` and line 69 in test files), but they don't reveal which function or method contains these calls. I would need to read the full file context to identify the enclosing method/function name.", "gold": ["AnonymousUser", "test_create_model_add_field", "test_create_model_alter_field", "test_create_model_remove_field", "test_create_model_rename_field", "test_create_rename_model"], "correct": false}
+{"qid": "caller_20", "type": "caller", "condition": "engram", "answer": "`test_create_rename_model`", "gold": ["AnonymousUser", "test_create_model_add_field", "test_create_model_alter_field", "test_create_model_remove_field", "test_create_model_rename_field", "test_create_rename_model"], "correct": true}
+{"qid": "caller_21", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["_changeform_view"], "correct": false}
+{"qid": "caller_21", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["_changeform_view"], "correct": false}
+{"qid": "caller_21", "type": "caller", "condition": "engram", "answer": "`ModelAdmin._changeform_view`", "gold": ["_changeform_view"], "correct": true}
+{"qid": "caller_22", "type": "caller", "condition": "none", "answer": "Checking for existing graph and running query...\n\n```bash\nif [ ! -f graphify-out/.graphify_python ]; then\n    GRAPHIFY_BIN=$(which graphify 2>/dev/null)\n    if [ -n \"$GRAPHIFY_BIN\" ]; then\n        PYTHON=$(head -1 \"$GRAPHIFY_BIN\" | tr -d '#!')\n        case \"$PYTHON\" in *[!a-zA-Z0-9/_.@-]*) PYTHON=\"p", "gold": ["base.py"], "correct": false}
+{"qid": "caller_22", "type": "caller", "condition": "grep", "answer": "Looking at the grep results, I can see `decoder` is being called at lines 70-73 in `./django/db/backends/sqlite3/base.py`:\n\n```\nDatabase.register_converter(\"time\", decoder(parse_time))\n```\n\nHowever, these appear to be module-level calls based on the grep output, not inside a function or method defin", "gold": ["base.py"], "correct": true}
+{"qid": "caller_22", "type": "caller", "condition": "engram", "answer": "UNKNOWN\n\nThe RELATIONS section indicates that `django/db/backends/sqlite3/base.py` calls `decoder`, but the specific function or method name that makes this call is not identified in the provided passages or relations.", "gold": ["base.py"], "correct": true}
+{"qid": "caller_23", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["ensure_defaults", "prepare_test_settings"], "correct": false}
+{"qid": "caller_23", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["ensure_defaults", "prepare_test_settings"], "correct": false}
+{"qid": "caller_23", "type": "caller", "condition": "engram", "answer": "django/db/utils.py::ConnectionHandler.ensure_defaults", "gold": ["ensure_defaults", "prepare_test_settings"], "correct": true}
+{"qid": "caller_24", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["test_date_objects", "test_different_timezones", "test_display_first_unit", "test_display_second_before_first", "test_equal_datetimes", "test_ignore_microseconds_and_seconds", "test_leap_year", "test_leap_year_new_years_eve", "test_multiple_units", "test_naive_datetime_with_tzinfo_attribute", "test_other_units", "test_thousand_years_ago", "timesince_filter", "timeuntil"], "correct": false}
+{"qid": "caller_24", "type": "caller", "condition": "grep", "answer": "timesince_filter", "gold": ["test_date_objects", "test_different_timezones", "test_display_first_unit", "test_display_second_before_first", "test_equal_datetimes", "test_ignore_microseconds_and_seconds", "test_leap_year", "test_leap_year_new_years_eve", "test_multiple_units", "test_naive_datetime_with_tzinfo_attribute", "test_other_units", "test_thousand_years_ago", "timesince_filter", "timeuntil"], "correct": true}
+{"qid": "caller_24", "type": "caller", "condition": "engram", "answer": "timesince_filter", "gold": ["test_date_objects", "test_different_timezones", "test_display_first_unit", "test_display_second_before_first", "test_equal_datetimes", "test_ignore_microseconds_and_seconds", "test_leap_year", "test_leap_year_new_years_eve", "test_multiple_units", "test_naive_datetime_with_tzinfo_attribute", "test_other_units", "test_thousand_years_ago", "timesince_filter", "timeuntil"], "correct": true}
+{"qid": "caller_25", "type": "caller", "condition": "none", "answer": "_resolve_special", "gold": ["reverse"], "correct": false}
+{"qid": "caller_25", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["reverse"], "correct": false}
+{"qid": "caller_25", "type": "caller", "condition": "engram", "answer": "reverse", "gold": ["reverse"], "correct": true}
+{"qid": "caller_26", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["open"], "correct": false}
+{"qid": "caller_26", "type": "caller", "condition": "grep", "answer": "`open`", "gold": ["open"], "correct": true}
+{"qid": "caller_26", "type": "caller", "condition": "engram", "answer": "GeoIP2.open", "gold": ["open"], "correct": true}
+{"qid": "caller_27", "type": "caller", "condition": "none", "answer": "## RUNG 1 \u2014 SELF-QUESTION\n\n**Am I even doing this right?**\n- Task: Find a function/method that *directly calls* `RangeMaxValueValidator`\n- I need to search for instantiation or invocation, not just import/reference\n- The user said \"this codebase\" \u2014 I should verify `/tmp/quizbox_hfe94n88` is actually", "gold": ["test_max"], "correct": false}
+{"qid": "caller_27", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["test_max"], "correct": false}
+{"qid": "caller_27", "type": "caller", "condition": "engram", "answer": "tests/postgres_tests/test_ranges.py::TestValidators.test_max", "gold": ["test_max"], "correct": true}
+{"qid": "caller_28", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["test_unicode", "test_urlencoded"], "correct": false}
+{"qid": "caller_28", "type": "caller", "condition": "grep", "answer": "UNKNOWN", "gold": ["test_unicode", "test_urlencoded"], "correct": false}
+{"qid": "caller_28", "type": "caller", "condition": "engram", "answer": "tests/template_tests/filter_tests/test_iriencode.py::FunctionTests.test_unicode", "gold": ["test_unicode", "test_urlencoded"], "correct": true}
+{"qid": "caller_29", "type": "caller", "condition": "none", "answer": "UNKNOWN", "gold": ["ds.py", "geom.py", "raster.py", "srs.py"], "correct": false}
+{"qid": "caller_29", "type": "caller", "condition": "grep", "answer": "UNKNOWN\n\nThe grep results show module-level calls to `int_output` (creating function wrappers like `isgeographic`, `get_wkbsize`, etc.), but don't provide enough context to identify a function or method definition that itself calls `int_output` within its body.", "gold": ["ds.py", "geom.py", "raster.py", "srs.py"], "correct": false}
+{"qid": "caller_29", "type": "caller", "condition": "engram", "answer": "UNKNOWN\n\nThe provided context shows that modules like `django/contrib/gis/gdal/prototypes/ds.py`, `geom.py`, `raster.py`, and `srs.py` call `int_output`, but it does not specify the names of the specific functions or methods within those modules that make those calls.", "gold": ["ds.py", "geom.py", "raster.py", "srs.py"], "correct": true}
+{"qid": "param_default_30", "type": "param_default", "condition": "none", "answer": "UNKNOWN", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_30", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_30", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_31", "type": "param_default", "condition": "none", "answer": "UNKNOWN\n\nI cannot access the file in this context due to permission restrictions. To answer this question, I would need to read `django/utils/translation/__init__.py` and find the function signature of `ngettext_lazy` to determine the default value of the `number` parameter.", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_31", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_31", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_32", "type": "param_default", "condition": "none", "answer": "(timeout)", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_32", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_32", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_33", "type": "param_default", "condition": "none", "answer": "(timeout)", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_33", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_33", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_34", "type": "param_default", "condition": "none", "answer": "UNKNOWN\n\nI cannot access the file due to permission restrictions in this context. Read and Bash tools are not enabled, preventing me from examining the file to determine the default value of the `errcheck` parameter for `voidptr_output`.", "gold": ["True", "True"], "correct": false}
+{"qid": "param_default_34", "type": "param_default", "condition": "grep", "answer": "True", "gold": ["True", "True"], "correct": true}
+{"qid": "param_default_34", "type": "param_default", "condition": "engram", "answer": "UNKNOWN", "gold": ["True", "True"], "correct": false}
+{"qid": "param_default_35", "type": "param_default", "condition": "none", "answer": "I don't have access to file reading tools in this session. I cannot answer this question without being able to read the file.\n\nUNKNOWN", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_35", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_35", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_36", "type": "param_default", "condition": "none", "answer": "I'll analyze this Django codebase to create a comprehensive CLAUDE.md file. Let me start by exploring the repository structure and key configuration files.\n\n**Step 1-2: Installing graphify and detecting files...**", "gold": ["False", "False"], "correct": false}
+{"qid": "param_default_36", "type": "param_default", "condition": "grep", "answer": "False", "gold": ["False", "False"], "correct": true}
+{"qid": "param_default_36", "type": "param_default", "condition": "engram", "answer": "False", "gold": ["False", "False"], "correct": true}
+{"qid": "param_default_37", "type": "param_default", "condition": "none", "answer": "UNKNOWN", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_37", "type": "param_default", "condition": "grep", "answer": "`None`", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_37", "type": "param_default", "condition": "engram", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_38", "type": "param_default", "condition": "none", "answer": "UNKNOWN", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_38", "type": "param_default", "condition": "grep", "answer": "None", "gold": ["None", "None"], "correct": true}
+{"qid": "param_default_38", "type": "param_default", "condition": "engram", "answer": "UNKNOWN", "gold": ["None", "None"], "correct": false}
+{"qid": "param_default_39", "type": "param_default", "condition": "none", "answer": "UNKNOWN", "gold": ["False", "False"], "correct": false}
+{"qid": "param_default_39", "type": "param_default", "condition": "grep", "answer": "`False`", "gold": ["False", "False"], "correct": true}
+{"qid": "param_default_39", "type": "param_default", "condition": "engram", "answer": "`False`", "gold": ["False", "False"], "correct": true}
+{"qid": "raise_type_40", "type": "raise_type", "condition": "none", "answer": "UNKNOWN", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_40", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_40", "type": "raise_type", "condition": "engram", "answer": "ValueError", "gold": ["ValueError"], "correct": true}
+{"qid": "raise_type_41", "type": "raise_type", "condition": "none", "answer": "UNKNOWN", "gold": ["EntitiesForbidden"], "correct": false}
+{"qid": "raise_type_41", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["EntitiesForbidden"], "correct": false}
+{"qid": "raise_type_41", "type": "raise_type", "condition": "engram", "answer": "EntitiesForbidden", "gold": ["EntitiesForbidden"], "correct": true}
+{"qid": "raise_type_42", "type": "raise_type", "condition": "none", "answer": "UNKNOWN", "gold": ["TransactionManagementError"], "correct": false}
+{"qid": "raise_type_42", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["TransactionManagementError"], "correct": false}
+{"qid": "raise_type_42", "type": "raise_type", "condition": "engram", "answer": "TransactionManagementError", "gold": ["TransactionManagementError"], "correct": true}
+{"qid": "raise_type_43", "type": "raise_type", "condition": "none", "answer": "FieldError", "gold": ["FieldError"], "correct": true}
+{"qid": "raise_type_43", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["FieldError"], "correct": false}
+{"qid": "raise_type_43", "type": "raise_type", "condition": "engram", "answer": "FieldError", "gold": ["FieldError"], "correct": true}
+{"qid": "raise_type_44", "type": "raise_type", "condition": "none", "answer": "I'll search the Django codebase for the `validate_name` function using the existing graph or by building one.\n\nLet me query the graph for this function:\n\n```bash\ngraphify query \"validate_name function exception\"\n```\n\nIf that doesn't work, I'll need to build the graph first. Let me check the current ", "gold": ["CommandError"], "correct": false}
+{"qid": "raise_type_44", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["CommandError"], "correct": false}
+{"qid": "raise_type_44", "type": "raise_type", "condition": "engram", "answer": "CommandError", "gold": ["CommandError"], "correct": true}
+{"qid": "raise_type_45", "type": "raise_type", "condition": "none", "answer": "ImproperlyConfigured", "gold": ["ImproperlyConfigured"], "correct": true}
+{"qid": "raise_type_45", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["ImproperlyConfigured"], "correct": false}
+{"qid": "raise_type_45", "type": "raise_type", "condition": "engram", "answer": "ImproperlyConfigured", "gold": ["ImproperlyConfigured"], "correct": true}
+{"qid": "raise_type_46", "type": "raise_type", "condition": "none", "answer": "UNKNOWN", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_46", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_46", "type": "raise_type", "condition": "engram", "answer": "ValueError", "gold": ["ValueError"], "correct": true}
+{"qid": "raise_type_47", "type": "raise_type", "condition": "none", "answer": "UNKNOWN", "gold": ["GDALException"], "correct": false}
+{"qid": "raise_type_47", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN\n\nThe grep results provided show the method structure and recursive calls but don't include lines displaying an explicit exception raise statement.", "gold": ["GDALException"], "correct": false}
+{"qid": "raise_type_47", "type": "raise_type", "condition": "engram", "answer": "GDALException and TypeError", "gold": ["GDALException"], "correct": true}
+{"qid": "raise_type_48", "type": "raise_type", "condition": "none", "answer": "UNKNOWN\n\nI don't have access to file reading tools in this context to search the Django codebase for the `select_for_update` method and identify what exception it explicitly raises.", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_48", "type": "raise_type", "condition": "grep", "answer": "UNKNOWN\n\nThe grep results show error messages being tested (e.g., \"Invalid field name(s) given in select_for_update...\") but do not display the actual exception type being raised. The exception type would be visible in the actual implementation code or in test assertions like `with self.assertRaises", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_48", "type": "raise_type", "condition": "engram", "answer": "ValueError", "gold": ["ValueError"], "correct": true}
+{"qid": "raise_type_49", "type": "raise_type", "condition": "none", "answer": "UNKNOWN", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_49", "type": "raise_type", "condition": "grep", "answer": "I apologize, but I'm unable to access the file content. My available tools don't include a Read function, and the /run skill is specifically for launching and testing applications, not reading source files.\n\nGiven the constraint that I can only answer with a single name/value/path or UNKNOWN:\n\nUNKNO", "gold": ["ValueError"], "correct": false}
+{"qid": "raise_type_49", "type": "raise_type", "condition": "engram", "answer": "ValueError", "gold": ["ValueError"], "correct": true}

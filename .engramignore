@@ -1,0 +1,4 @@
+bench/swe/repos/
+bench/**/*.json
+bench/**/*.jsonl
+bench/**/*.log
