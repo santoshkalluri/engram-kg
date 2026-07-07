@@ -114,6 +114,27 @@ call tracer and merges what actually happened into the graph:
 Python-only (the tracer rides `sys.setprofile` inside the observed process);
 other languages keep their static graph.
 
+## The experience layer
+
+A veteran's edge is accumulated, system-specific experience — including lore
+that never made it into code or commits. engram gives it a durable home:
+
+```bash
+engram note "gateway rejects >9999 — that's why charge() splits" --about charge
+engram note "the js frontend is legacy, ignore for new work" --correction
+engram feedback useful            # or dead_end / corrected — marks the last query
+engram lessons                    # corrections, notes, proven entry points, dead ends
+```
+
+Notes attach to the symbol they're about and are retrieved like passages but
+labeled NOTE (recorded testimony, not extracted fact). Corrections outrank
+every ordinary passage on related questions. Every query is logged
+automatically, so `lessons` can show which entry points actually answered
+things. Agents get the same powers over MCP (`engram_note`,
+`engram_lessons`) — an agent that discovers something the code doesn't say
+can write it down for the next session, which is exactly how humans
+accumulate tribal knowledge.
+
 ## How it works
 
 ```
