@@ -89,6 +89,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("command", nargs=argparse.REMAINDER,
                    help="command to run (prefix with -- to pass flags)")
 
+    p = sub.add_parser("note", help="record lore the code doesn't say "
+                                    "(attached to a symbol with --about)")
+    p.add_argument("text")
+    p.add_argument("--about", help="symbol/file the note is about")
+    p.add_argument("--correction", action="store_true",
+                   help="mark as ground truth that overrides prior answers")
+
+    p = sub.add_parser("feedback", help="mark the last query useful|dead_end|corrected")
+    p.add_argument("outcome", choices=["useful", "dead_end", "corrected"])
+    p.add_argument("--note", help="with corrected: what the right answer was")
+    p.add_argument("--about", help="symbol the correction is about")
+
+    sub.add_parser("lessons", help="distilled experience: corrections, notes, "
+                                   "preferred entry points, dead ends")
+
     sub.add_parser("serve", help="MCP stdio server")
 
     p = sub.add_parser("watch", help="poll for changes and rebuild")
@@ -139,6 +154,24 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "why":
         from .retrieve import Retriever
         print(Retriever(store).why(args.name))
+    elif args.cmd == "note":
+        from .memory import add_note
+        key = add_note(store, args.text, args.about,
+                       "correction" if args.correction else "note")
+        print(f"recorded{' on ' + key if key else ''}")
+    elif args.cmd == "feedback":
+        from .memory import add_note, set_outcome
+        row = set_outcome(store, args.outcome)
+        if row is None:
+            print("no queries logged yet", file=sys.stderr)
+        else:
+            print(f"marked #{row['id']} ({row['question'][:60]!r}) {args.outcome}")
+        if args.outcome == "corrected" and args.note:
+            key = add_note(store, args.note, args.about, "correction")
+            print(f"correction recorded{' on ' + key if key else ''}")
+    elif args.cmd == "lessons":
+        from .memory import lessons
+        print(lessons(store))
     elif args.cmd == "observe":
         from .observe import observe
         cmd = [c for c in args.command if c != "--"]

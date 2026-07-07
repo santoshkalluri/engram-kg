@@ -219,10 +219,14 @@ class Retriever:
                 score += SEED_BONUS
             if r["kind"] == "history":
                 score *= 1.4 if why_intent else 0.45
+            elif r["kind"] == "correction":
+                score += 0.6   # recorded ground truth outranks everything
+            elif r["kind"] == "note":
+                score += 0.25  # recorded lore beats an ordinary passage
             fp = r["file_path"].lower()
             if not about_tests and any(m in fp for m in _DEMOTED_PATH_MARKERS):
                 score *= TEST_PENALTY
-            why = ("history" if r["kind"] == "history"
+            why = (r["kind"] if r["kind"] in ("history", "note", "correction")
                    else "seed" if nid in seed_ids
                    else "lexical" if b_score > p_score else "graph")
             cand.append((score, why, r))
@@ -237,7 +241,13 @@ class Retriever:
             score = BETA_BM25 * b_score
             if row["kind"] == "history":
                 score *= 1.4 if why_intent else 0.45
-            cand.append((score, "history" if row["kind"] == "history" else "lexical", row))
+            elif row["kind"] == "correction":
+                score += 0.6
+            elif row["kind"] == "note":
+                score += 0.25
+            why = row["kind"] if row["kind"] in ("history", "note", "correction") \
+                else "lexical"
+            cand.append((score, why, row))
 
         cand.sort(key=lambda t: -t[0])
         per_file: dict[str, int] = {}
@@ -311,6 +321,14 @@ class Retriever:
                 "SELECT label, size, summary FROM communities WHERE id=?", (c,)).fetchone()
             if row:
                 ans.communities.append(f"{row['label']} ({row['size']} nodes: {row['summary']})")
+
+        # experience layer: every query is logged so outcomes can teach
+        from .memory import log_query
+        try:
+            log_query(self.store, question, ans.seeds,
+                      [p.file for p in ans.passages])
+        except Exception:
+            pass  # memory must never break retrieval
         return ans
 
     def _best_node(self, name: str) -> int | None:

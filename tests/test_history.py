@@ -92,6 +92,16 @@ def test_caution_extracted_and_attached(hstore):
     assert any(r["key"] == "billing.py::charge" for r in rows)
 
 
+def test_caution_marker_inside_string_is_ignored():
+    from engram.cautions import extract_cautions
+    from engram.store import NodeRec
+    text = 'MARKERS = ("# FIXME:", "# HACK:")\n# HACK: real caution here\n'
+    nodes = [NodeRec("m.py", "m.py", "module", "m.py", 1, 2)]
+    out = extract_cautions("m.py", text, nodes)
+    assert len(out) == 1
+    assert "real caution" in out[0].text
+
+
 def test_why_command(hstore):
     repo, store, _stats = hstore
     out = Retriever(store).why("charge")

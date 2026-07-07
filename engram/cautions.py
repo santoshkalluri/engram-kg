@@ -24,6 +24,11 @@ def extract_cautions(rel: str, text: str, nodes: list[NodeRec]) -> list[ChunkRec
         m = _CAUTION_RE.search(line)
         if not m:
             continue
+        # marker inside a string literal (quote parity is odd before the
+        # match) is data, not a comment — e.g. a tool that parses "# FIXME:"
+        prefix = line[:m.start()]
+        if prefix.count('"') % 2 == 1 or prefix.count("'") % 2 == 1:
+            continue
         marker = m.group(1).upper().replace("'", "").replace(" ", "_")
         rest = m.group(2).strip(" :*-/") or line.strip()[:160]
         # deepest enclosing symbol: smallest span containing the line; ties go

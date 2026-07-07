@@ -68,6 +68,29 @@ _TOOLS = [
         "description": "Global view: PageRank-central nodes and community map.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "engram_note",
+        "description": "Record knowledge the code doesn't say (tribal lore, a "
+                       "discovered constraint, a correction of a wrong answer). "
+                       "It will be retrieved in future queries. Use "
+                       "correction=true for ground truth that overrides.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "about": {"type": "string", "description": "symbol/file it concerns"},
+                "correction": {"type": "boolean"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "engram_lessons",
+        "description": "Distilled experience from past sessions: corrections, "
+                       "notes, preferred entry points, known dead ends. "
+                       "Call at session start.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -87,6 +110,14 @@ class McpServer:
             return r.path(args["a"], args["b"])
         if name == "engram_overview":
             return r.overview()
+        if name == "engram_note":
+            from .memory import add_note
+            key = add_note(r.store, args["text"], args.get("about"),
+                           "correction" if args.get("correction") else "note")
+            return f"recorded{' on ' + key if key else ''}"
+        if name == "engram_lessons":
+            from .memory import lessons
+            return lessons(r.store)
         raise ValueError(f"unknown tool {name!r}")
 
     def handle(self, msg: dict) -> dict | None:
