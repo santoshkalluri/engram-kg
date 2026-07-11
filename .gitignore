@@ -1,4 +1,5 @@
 bench/swe/repos/
 .engram/
+.worktrees/
 __pycache__/
 *.egg-info/
