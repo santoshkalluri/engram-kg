@@ -120,6 +120,28 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("stats", help="store statistics")
 
+    p = sub.add_parser("coverage", help="how much of a scope the agent has seen / "
+                       "examined, and the most important unexamined parts")
+    p.add_argument("scope", nargs="?", default="", help="path prefix, e.g. net/sched")
+    p.add_argument("--next", type=int, default=10, help="how many unexamined parts to list")
+
+    p = sub.add_parser("ledger", help="record / list self-asked questions with checked evidence")
+    lsub = p.add_subparsers(dest="ledger_cmd")
+    a = lsub.add_parser("add", help="record a question you asked about a part")
+    a.add_argument("--about", required=True, help="name, key (file::qual) or file path")
+    a.add_argument("--question", required=True)
+    g = a.add_mutually_exclusive_group(required=True)
+    g.add_argument("--answer")
+    g.add_argument("--open", action="store_true", help="asked but not answered yet")
+    a.add_argument("--evidence", action="append", default=[], help="FILE:LINE or FILE:A-B")
+    a.add_argument("--claim", action="append", default=[], help="'A -> B' (A depends on B)")
+    a.add_argument("--agent", default="")
+    li = lsub.add_parser("list", help="list recorded questions")
+    li.add_argument("scope", nargs="?", default="")
+    li.add_argument("--open", action="store_true", help="only open questions")
+    se = lsub.add_parser("seen", help="mark lines as displayed (agents without the hook)")
+    se.add_argument("target", help="FILE or FILE:A-B")
+
     args = ap.parse_args(argv)
     if not args.cmd:
         ap.print_help()
@@ -184,6 +206,39 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "lessons":
         from .memory import lessons
         print(lessons(store))
+    elif args.cmd in ("coverage", "ledger"):
+        from . import ledger
+        db = Path(args.db) if getattr(args, "db", None) else _find_db(Path.cwd())
+        store.close()
+        if args.cmd == "coverage":
+            print(ledger.coverage(db, args.scope, args.next))
+        elif args.ledger_cmd == "add":
+            try:
+                _eid, rep = ledger.add_entry(db, args.about, args.question,
+                                             None if args.open else args.answer,
+                                             args.evidence, args.claim, agent=args.agent)
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            print(rep)
+        elif args.ledger_cmd == "list":
+            print(ledger.list_entries(db, args.scope, args.open))
+        elif args.ledger_cmd == "seen":
+            m = __import__("re").match(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$", args.target)
+            rel, a_, b_ = m.group(1), m.group(2), m.group(3)
+            mcon = ledger.open_map(db)
+            root = ledger._root(mcon, db)
+            mcon.close()
+            rel = ledger.rel_in_root(rel, root, str(Path.cwd())) or rel
+            n = len(ledger._lines(str(Path(root) / rel)) or [""])
+            lo = int(a_) if a_ else 1
+            hi = int(b_) if b_ else (lo if a_ else n)
+            ledger.record_seen(db, rel, lo, hi, via="cli")
+            print(f"seen {rel}:{lo}-{hi}")
+        else:
+            print("usage: engram ledger add|list|seen ...", file=sys.stderr)
+            return 1
+        return 0
     elif args.cmd == "blindspots":
         from .blindspots import generate
         print(generate(store))

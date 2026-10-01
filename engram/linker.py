@@ -106,6 +106,20 @@ endian.h byteswap.h err.h error.h execinfo.h ifaddrs.h libintl.h link.h paths.h 
 """.split())
 _STD_C_DIRS = ("sys/", "netinet/", "arpa/", "net/if", "bits/", "gnu/")
 
+def _root_rank(root: str) -> int | None:
+    """Search-order rank of a visible include root (lower = searched first):
+    0 arch/X/include[/generated], 1 include/ (and the repo root), 2 arch uapi,
+    3 include/uapi/. None for a sub-project's own root: order unknown."""
+    if root in ("", "include/"):
+        return 1
+    if root == "include/uapi/":
+        return 3
+    m = _ARCH_ROOT_RE.match(root)
+    if m and not m.group(1):
+        return 2 if root.endswith("uapi/") else 0
+    return None
+
+
 _ARCH_ROOT_RE = re.compile(r"^(.*?)arch/[^/]+/include/(?:uapi/|generated/(?:uapi/)?)?$")
 
 
@@ -1310,6 +1324,25 @@ class Linker:
                            and _include_root_visible(p[:-len(spec) - 8], from_file)]
         if seen_by_src:
             cands = seen_by_src
+            if len(cands) > 1:
+                # the compiler searches roots IN ORDER (arch/X/include, include/,
+                # arch/X/include/uapi, include/uapi): the first root holding the
+                # file wins — include/linux/module.h beats include/uapi/linux/module.h.
+                # Arch roots stay a build choice (one per arch), so they keep the
+                # generic include/ copy as an alternative.
+                ranked = sorted(((_root_rank(p[:-len(spec)]), p) for p in cands),
+                                key=lambda x: (x[0] is None, x[0] or 0, x[1]))
+                best = ranked[0][0]
+                if any(r is None for r, _p in ranked):
+                    best = None           # a sub-project root is involved: order unknown
+                if best is not None:
+                    if best == 0:
+                        cands = [p for r, p in ranked if r in (0, 1)]
+                    else:
+                        cands = [p for r, p in ranked if r == best]
+                    if len(cands) > 1:            # a build choice, never a depth guess
+                        self.report["c_includes_config_dependent"] += 1
+                        return [(p, "AMBIGUOUS") for p in cands[:_C_MAX_ALTERNATIVES]]
         elif spec in _STD_C_HEADERS or spec.startswith(_STD_C_DIRS):
             # `<stdio.h>` in a userspace sample: the C library's header, not
             # a same-named repo file (arch/powerpc/boot/stdio.h, nolibc)

@@ -896,3 +896,23 @@ def test_c_system_headers_are_not_repo_files(tmp_path):
     assert not any(g.startswith("tools/") for g in gen), gen      # generated, not tools' copy
     # a plain project (no include/ trees): the nearby-file fallback still links tests to src
     assert "src/util/foo.h::foo" in {d for d, _c in _out(s, "tests/t.c::t")}
+
+
+def test_c_include_search_order(tmp_path):
+    s = _corpus(tmp_path, {
+        "include/linux/module.h": "static inline int mod_get(int m) { return m; }\n",
+        "include/uapi/linux/module.h": "#define MODULE_INIT_X 1\n",
+        "include/linux/io2.h": "static inline int rd2(int p) { return p; }\n",
+        "arch/x86/include/linux/io2.h": "static inline int rd2(int p) { return p + 1; }\n",
+        "drivers/z/a.c": "#include <linux/module.h>\n#include <linux/io2.h>\n"
+                         "int a(void)\n{\n\treturn mod_get(1) + rd2(2);\n}\n",
+    })
+    imps = {(r[0], r[1]) for r in s.conn.execute(
+        "SELECT b.key, e.confidence FROM edges e JOIN nodes a ON e.src=a.id JOIN nodes b ON e.dst=b.id "
+        "WHERE e.relation='imports' AND a.key='drivers/z/a.c'")}
+    # include/ is searched before include/uapi/: certain, never a depth guess
+    assert ("include/linux/module.h", "EXTRACTED") in imps
+    assert not any(k.startswith("include/uapi/") for k, _c in imps)
+    # an arch root precedes include/: which copy is a build choice -> both, AMBIGUOUS
+    assert {(k, c) for k, c in imps if k.endswith("io2.h")} == {
+        ("include/linux/io2.h", "AMBIGUOUS"), ("arch/x86/include/linux/io2.h", "AMBIGUOUS")}
