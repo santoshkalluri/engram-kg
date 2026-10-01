@@ -68,11 +68,11 @@ def test_solidity_extractor_models_contract_surface():
     assert meta["mutability"] == "payable"
     assert meta["entrypoint"] == "external function"
 
-    guarded = {(e.src, e.dst) for e in ex.edges if e.relation == "guarded_by"}
-    assert ("contracts/Vault.sol::Vault.deposit",
-            "contracts/Vault.sol::Vault.onlyOwner") in guarded
-    assert ("contracts/Vault.sol::Vault.deposit",
-            "contracts/Vault.sol::Vault.onlyPositive") in guarded
+    # modifier invocations are recorded for the linker, which resolves them
+    # through the inheritance chain (a modifier may live in a base contract)
+    guards = {(c.caller_key, c.name) for c in ex.raw_calls if c.guard}
+    assert ("contracts/Vault.sol::Vault.deposit", "onlyOwner") in guards
+    assert ("contracts/Vault.sol::Vault.deposit", "onlyPositive") in guards
 
     emits = {(e.src, e.dst) for e in ex.edges if e.relation == "emits"}
     assert ("contracts/Vault.sol::Vault.deposit",
@@ -113,3 +113,19 @@ def test_solidity_pipeline_links_boundary_and_cautions(tmp_path):
     ).fetchone()["meta"])
     assert meta["entrypoint"] == "external function"
     store.close()
+
+
+def test_guards_link_to_declared_or_placeholder_modifiers(tmp_path):
+    from engram.pipeline import build
+    from engram.store import Store
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts/Vault.sol").write_text(CONTRACT)
+    build(tmp_path, use_git=False)
+    store = Store(tmp_path / ".engram" / "engram.db")
+    guarded = {(r[0], r[1]) for r in store.conn.execute(
+        "SELECT a.key, b.key FROM edges e JOIN nodes a ON e.src=a.id JOIN nodes b "
+        "ON e.dst=b.id WHERE e.relation='guarded_by'")}
+    # onlyPositive is declared here; onlyOwner comes from the (external)
+    # OpenZeppelin Ownable, so it links to this file's placeholder
+    assert ("contracts/Vault.sol::Vault.deposit", "contracts/Vault.sol::Vault.onlyPositive") in guarded
+    assert ("contracts/Vault.sol::Vault.deposit", "contracts/Vault.sol::Vault.onlyOwner") in guarded

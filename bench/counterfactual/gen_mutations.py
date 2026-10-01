@@ -49,15 +49,24 @@ def poison(root: Path, rel: str, lineno: int, col: int) -> None:
     p.write_text("".join(lines))
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def failing_tests(root: Path) -> list[str] | None:
+    # FORCE_COLOR in the environment makes pytest colorize captured output,
+    # which hid every FAILED/ERROR line from FAIL_RE (found 2026-09-30: all
+    # 14 mutants "killed nothing"). Disable color AND strip any that remains.
+    import os
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("FORCE_COLOR", "PY_COLORS", "CLICOLOR_FORCE")}
     try:
         p = subprocess.run(
             [sys.executable, "-m", "pytest", "tests/", "-q", "--tb=no",
-             "-p", "no:cacheprovider"],
-            cwd=root, capture_output=True, text=True, timeout=300)
+             "--color=no", "-p", "no:cacheprovider"],
+            cwd=root, capture_output=True, text=True, timeout=300, env=env)
     except subprocess.TimeoutExpired:
         return None
-    return sorted(set(FAIL_RE.findall(p.stdout)))
+    return sorted(set(FAIL_RE.findall(_ANSI_RE.sub("", p.stdout))))
 
 
 def main() -> int:

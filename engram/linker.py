@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import sys
 from collections import defaultdict
 
@@ -32,6 +33,110 @@ _COMMON_NAMES = {
     "__init__", "__str__", "__repr__", "index",
 }
 _MAX_SIMILAR_FANOUT = 5
+_SOL_CONTRACT_KINDS = ("contract", "interface", "library")
+_C_EXTS = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh")
+_C_MAX_ALTERNATIVES = 32       # config/arch alternatives kept per ambiguous choice
+_CPP_EXTS = (".cc", ".cpp", ".cxx", ".hpp", ".hh")
+
+
+_SOL_CATS = (("uint", re.compile(r"uint\d*")), ("int", re.compile(r"int\d*")),
+             ("bytesN", re.compile(r"bytes\d+")), ("bytes", re.compile(r"bytes")),
+             ("address", re.compile(r"address(?:payable)?")), ("bool", re.compile(r"bool")),
+             ("string", re.compile(r"string")), ("mapping", re.compile(r"mapping")))
+
+
+_FAMILIES = {
+    "js": (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"),
+    "rb": (".rb",), "lua": (".lua",), "rs": (".rs",), "go": (".go",),
+    "java": (".java", ".kt", ".scala"), "php": (".php",), "cs": (".cs",),
+    "swift": (".swift",), "sol": (".sol",), "py": (".py", ".pyi"),
+}
+
+
+def _family(path: str) -> str:
+    low = path.lower()
+    for fam, exts in _FAMILIES.items():
+        if low.endswith(exts):
+            return fam
+    return posixpath.splitext(low)[1]
+
+
+def _arch_dir(path: str) -> tuple[str, str] | None:
+    """`arch/x86/kernel/x.c` -> ("", "x86"); `sys/arch/arm/...` -> ("sys/", "arm")."""
+    parts = path.split("/")
+    for i, part in enumerate(parts[:-2]):
+        if part == "arch":
+            return "/".join(parts[:i]), parts[i + 1]
+    return None
+
+
+def _prefixes(path: str) -> list[str]:
+    """`a/b/c.h` -> ["a", "a/b"]: every directory containing the file."""
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def _include_root_visible(root: str, from_file: str) -> bool:
+    """Is include root `root` ("include/", "tools/include/", "arch/x86/include/")
+    on the search path of `from_file`? The repo root and the top-level
+    `include/` tree: yes. An arch root: yes (which arch is a build choice;
+    `_arch_ok` and ties handle that). Any other root: only for files inside
+    the directory that owns it (`tools/include/` -> `tools/**`)."""
+    if root in ("", "include/", "include/uapi/"):
+        return True                              # NOT include/linux/ for "resource.h"
+    arch = _ARCH_ROOT_RE.match(root)
+    if arch:
+        # exactly arch/X/include[/uapi|/generated]/ — never arch/X/include/uapi/asm/;
+        # `arch/` for everyone, `tools/arch/` only for tools/
+        return from_file.startswith(arch.group(1)) if arch.group(1) else True
+    owner = root[:-len("include/")] if root.endswith("/include/") else root
+    return from_file.startswith(owner)
+
+
+# names the C11 and POSIX standards reserve for the system's own headers
+_STD_C_HEADERS = frozenset("""
+assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h limits.h locale.h
+math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h stdbool.h stddef.h stdint.h
+stdio.h stdlib.h stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h wchar.h wctype.h
+aio.h arpa/inet.h cpio.h dirent.h dlfcn.h fcntl.h fmtmsg.h fnmatch.h ftw.h glob.h grp.h
+iconv.h langinfo.h libgen.h monetary.h mqueue.h ndbm.h netdb.h nl_types.h poll.h pthread.h
+pwd.h regex.h sched.h search.h semaphore.h spawn.h strings.h stropts.h syslog.h tar.h
+termios.h trace.h ulimit.h unistd.h utime.h utmpx.h wordexp.h getopt.h malloc.h alloca.h
+endian.h byteswap.h err.h error.h execinfo.h ifaddrs.h libintl.h link.h paths.h sysexits.h
+""".split())
+_STD_C_DIRS = ("sys/", "netinet/", "arpa/", "net/if", "bits/", "gnu/")
+
+_ARCH_ROOT_RE = re.compile(r"^(.*?)arch/[^/]+/include/(?:uapi/|generated/(?:uapi/)?)?$")
+
+
+def _arch_ok(src: str, other: str) -> bool:
+    """Code under one architecture directory never uses another's files."""
+    a, b = _arch_dir(src), _arch_dir(other)
+    return not (a and b and a[0] == b[0] and a[1] != b[1])
+
+
+def _sol_cat(t: str) -> str | None:
+    for cat, rx in _SOL_CATS:
+        if rx.fullmatch(t):
+            return t if cat == "bytesN" else cat
+    return None
+
+
+def _sol_compat(want: str | None, have: str | None) -> bool:
+    """Could an argument of static type `want` bind to a parameter `have`?
+    Only CERTAIN mismatches return False (bytes32 vs uint24, array vs scalar,
+    mapping vs value, elementary vs struct/contract); anything unclear stays."""
+    if not want or not have:
+        return True
+    if want.endswith("]") != have.endswith("]"):
+        return False
+    want, have = want.split("[")[0], have.split("[")[0]
+    cw, ch = _sol_cat(want), _sol_cat(have)
+    if want == "uint":                           # number literal
+        return ch in ("uint", "int") or (ch is None and have[:1].isupper())
+    if cw is None and ch is None:
+        return True                              # user types: may be related by inheritance
+    return cw == ch                              # elementary vs elementary / vs user type
 
 
 class Linker:
@@ -47,19 +152,42 @@ class Linker:
         self.file_keys: set[str] = set()                            # file-level node keys
         self.files: set[str] = set()
         self.kind_of: dict[str, str] = {}
+        self.var_by_name: dict[str, list[str]] = defaultdict(list)  # C ops tables etc.
+        self.c_defs: set[str] = set()          # C function nodes that are definitions
+        self.c_static: set[str] = set()        # file-private (static) C functions
+        self.c_weak: set[str] = set()          # `__weak` defaults (overridable at link time)
         for r in s.conn.execute(
-                "SELECT n.key, n.id, n.name, n.kind, f.path AS fp FROM nodes n "
+                "SELECT n.key, n.id, n.name, n.kind, f.path AS fp, "
+                "CASE WHEN n.kind='function' AND n.meta LIKE '%\"definition\": true%' "
+                "THEN 1 ELSE 0 END AS isdef, "
+                "CASE WHEN n.kind='function' AND n.meta LIKE '%\"static\": true%' "
+                "THEN 1 ELSE 0 END AS isstatic, "
+                "CASE WHEN n.kind='function' AND n.meta LIKE '%\"weak\": true%' "
+                "THEN 1 ELSE 0 END AS isweak FROM nodes n "
                 "LEFT JOIN files f ON n.file_id=f.id"):
             self.node_keys[r["key"]] = r["id"]
             self.kind_of[r["key"]] = r["kind"]
+            if r["isdef"]:
+                self.c_defs.add(r["key"])
+            if r["isstatic"]:
+                self.c_static.add(r["key"])
+            if r["isweak"]:
+                self.c_weak.add(r["key"])
             if r["kind"] in ("function", "method", "class", "macro"):
                 self.by_name[r["name"]].append(r["key"])
-            if r["kind"] == "class":
+            elif r["kind"] == "variable":
+                self.var_by_name[r["name"]].append(r["key"])
+            if r["kind"] in ("class",) + _SOL_CONTRACT_KINDS:
                 self.by_class[r["name"]].append(r["key"])
             if r["kind"] in ("module", "document", "config") and "::" not in r["key"] and "#" not in r["key"]:
                 self.file_keys.add(r["key"])
         for r in s.conn.execute("SELECT path FROM files"):
             self.files.add(r["path"])
+        # `Cls.meth@LINE`: conditional / repeated definitions of `Cls.meth`
+        self.py_variants: dict[str, list[str]] = defaultdict(list)
+        for k in self.node_keys:
+            if "@" in k and k.endswith(tuple("0123456789")) and k.split("::")[0].endswith(".py"):
+                self.py_variants[k.rsplit("@", 1)[0]].append(k)
         # python module path -> file
         self.py_modules: dict[str, str] = {}
         for f in self.files:
@@ -87,12 +215,32 @@ class Linker:
             dotted = (base.replace("/", ".") + ("." + rest if rest else "")).strip(".")
         else:
             dotted = module
-        # exact, then suffix match (repo root may not be the package root)
+        # exact, then a sibling of the importing file (scripts run from their
+        # own directory: `import utils` next to a/main.py), then suffix match
+        self._py_last_guess = False
         if dotted in self.py_modules:
             return self.py_modules[dotted]
+        base = posixpath.dirname(from_file)
+        if not module.startswith(".") and posixpath.join(base, "__init__.py") not in self.files:
+            # only a SCRIPT's directory is on sys.path; inside a package
+            # `from ast import parse` is the stdlib, never pkg/ast.py
+            for cand in (posixpath.join(base, *dotted.split(".")) + ".py",
+                         posixpath.join(base, *dotted.split("."), "__init__.py")):
+                if cand in self.files:
+                    return cand
+        if not module.startswith(".") and dotted.split(".")[0] in _STDLIB:
+            return None                       # `import types` is the stdlib, not research/types.py
         matches = [f for m, f in self.py_modules.items()
                    if m == dotted or m.endswith("." + dotted)]
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) == 1:
+            # `import yaml` -> vendor/yaml.py only if vendor/ is on sys.path:
+            # a guess, never certain
+            self._py_last_guess = True
+            return matches[0]
+        return None
+
+    def _py_conf(self) -> tuple[str, float]:
+        return ("INFERRED", 0.8) if getattr(self, "_py_last_guess", False) else ("EXTRACTED", 1.0)
 
     def _find_symbol(self, file: str, name: str) -> str | None:
         """Find `file::name` or `file::Class.name` (unique) in the corpus."""
@@ -108,21 +256,80 @@ class Linker:
         """Re-derive all cross-file edges from stored rawrefs."""
         s = self.store
         s.delete_edges_by_relation(["calls", "imports", "inherits", "links",
-                                    "decl_of",
-                                    "references", "similar"])
+                                    "decl_of", "references", "similar",
+                                    "registers", "may_call", "calls_slot", "expands"])
+        s.delete_nodes_by_kind("slot")          # re-derived below from rawrefs
         edges: list[EdgeRec] = []
         stats: dict[str, int] = defaultdict(int)
         self.report: dict[str, int] = defaultdict(int)   # honest accounting
         self.ext_nodes: dict[str, NodeRec] = {}
 
-        for kind, d in s.all_rawrefs():
+        regs: list[dict] = []
+        fnargs: list[dict] = []
+        dispatches: list[dict] = []
+        members: list[dict] = []
+        usings: list[dict] = []
+        indirect = {"register": regs, "fnarg": fnargs, "dispatch": dispatches,
+                    "member": members, "using_global": usings}
+        all_refs = s.all_rawrefs()
+        self.c_includes: dict[str, list] = defaultdict(list)
+        self._c_vis_cache: dict = {}
+        self.sol_imports: dict[str, set[str]] = defaultdict(set)
+        self.sol_aliases: dict[str, dict[str, str]] = defaultdict(dict)
+        self._sol_fallbacks: list = []
+        self._sol_typed_sites: set = set()
+        self.py_reexports: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+        for kind, d in all_refs:              # pass 1: imports (calls need the import graph)
+            if kind == "import" and d.get("file", "").endswith((".py", ".pyi")) and d.get("symbol"):
+                self.py_reexports[d["file"]][d.get("alias") or d["symbol"]].append(
+                    (d.get("module") or "", d["symbol"], d.get("relative_level", 0)))
+            if kind == "import":
+                for e in self._resolve_import(d):
+                    edges.append(e)
+                    stats[e.relation] += 1
+        self._sol_clos: dict[str, set[str]] = {}   # import graph is complete now
+        self._sol_index([d for k, d in all_refs if k == "call"
+                         and d.get("cls") == "__inherits__"
+                         and d.get("file", "").endswith(".sol")])
+        self._py_index([d for k, d in all_refs if k == "call"
+                        and d.get("cls") == "__inherits__"
+                        and d.get("file", "").endswith((".py", ".pyi"))])
+        for kind, d in all_refs:
+            if kind in indirect:
+                indirect[kind].append(d)
+                continue
             got: list[EdgeRec] = []
             if kind == "import":
-                got = self._resolve_import(d)
-            elif kind == "call":
+                continue                      # resolved in pass 1
+            elif kind == "call" and d.get("guard"):
+                got = self._resolve_sol_guard(d)
+            elif kind == "call" and d.get("fallback"):
+                # held back: dropped if the receiver gets typed by an inherited
+                # state variable (see _resolve_sol_dispatch)
+                self._sol_fallbacks.append((d, self._resolve_call(dict(d, fallback=False))))
+                continue
+            elif kind == "call" and d.get("expands"):
                 got = self._resolve_call(d)
                 for e in got:
+                    e.relation = "expands"       # macro expansion, not a runtime call
+            elif kind == "call":
+                if d.get("ref"):
+                    # a function used as a value: same resolution, different
+                    # relation, and kept out of the call-resolution accounting
+                    real_report, self.report = self.report, defaultdict(int)
+                    got = self._resolve_call(d)
+                    self.report = real_report
+                    got = [e for e in got
+                           if self.kind_of.get(e.dst) in ("function", "method")]
+                    for e in got:
+                        e.relation = "registers"
+                        self.report["references"] += 1
+                else:
+                    got = self._resolve_call(d)
+                for e in got:
                     e.guarded = bool(d.get("guarded"))
+                    if d.get("ambiguous"):        # one of several import alternatives
+                        e.confidence, e.score, e.weight = "AMBIGUOUS", 0.4, 0.4
             elif kind == "link":
                 e = self._resolve_link(d)
                 got = [e] if e else []
@@ -130,6 +337,18 @@ class Linker:
                 edges.append(e)
                 stats[e.relation] += 1
 
+        sol_disp = [d for d in dispatches if d.get("file", "").endswith(".sol")]
+        c_disp = [d for d in dispatches if not d.get("file", "").endswith(".sol")]
+        for e in (self._resolve_indirect(regs, fnargs, c_disp, members)
+                  + self._resolve_sol_dispatch(sol_disp, usings)):
+            edges.append(e)
+            stats[e.relation] += 1
+        for d, got in self._sol_fallbacks:    # bare-name guesses not superseded
+            if (d["caller_key"], d.get("line", 0), d["name"]) in self._sol_typed_sites:
+                continue
+            for e in got:
+                edges.append(e)
+                stats[e.relation] += 1
         decl_edges = self._c_decl_edges()
         edges.extend(decl_edges)
         stats["decl_of"] += len(decl_edges)
@@ -143,6 +362,21 @@ class Linker:
             if k not in best or e.score > best[k].score:
                 best[k] = e
         s.insert_edges(list(best.values()))
+        # unresolved-modifier placeholders nothing points at (the invocation
+        # resolved to the real, inherited modifier) must not linger
+        dead = [r["id"] for r in s.conn.execute(
+            "SELECT n.id FROM nodes n WHERE n.kind = 'modifier' "
+            "AND n.meta LIKE '%\"unresolved\": true%' "
+            "AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.dst = n.id "
+            "AND e.relation = 'guarded_by')")]
+        for i in range(0, len(dead), 500):
+            b = dead[i:i + 500]
+            qm = ",".join("?" * len(b))
+            s.conn.execute(f"DELETE FROM node_fts WHERE rowid IN ({qm})", b)
+            s.conn.execute(f"DELETE FROM edges WHERE src IN ({qm}) OR dst IN ({qm})", b + b)
+            s.conn.execute(f"DELETE FROM chunks WHERE node_id IN ({qm})", b)
+            s.conn.execute(f"DELETE FROM nodes WHERE id IN ({qm})", b)
+        s.conn.commit()
         s.set_meta("link_report", json.dumps(dict(self.report)))
         return dict(stats)
 
@@ -157,11 +391,42 @@ class Linker:
                 # `from pkg import mod` where mod is a module
                 target = self._resolve_py_module(
                     (mod + "." if mod and mod != "." else mod) + d["symbol"], src_file)
+            if target and target != src_file and target in self.file_keys:
+                conf, score = self._py_conf()
+                self.report["imports_internal"] += 1
+                return [EdgeRec(src_file, target, "imports", conf, score, score,
+                                src_file, d.get("line", 0))]
+        elif src_file.endswith(".sol"):
+            target = self._resolve_sol_import(module, src_file)
+            if d.get("symbol") and d.get("alias"):
+                self.sol_aliases[src_file][d["alias"]] = d["symbol"]
+                return []                     # alias record; the import edge exists already
+            if target and target != src_file and target in self.file_keys:
+                self.sol_imports[src_file].add(target)
+                self.report["imports_internal"] += 1
+                return [EdgeRec(src_file, target, "imports", "EXTRACTED", 1.0, 1.0,
+                                src_file, d.get("line", 0))]
+            return self._external_import(src_file, module, d)
+        elif src_file.endswith(_C_EXTS):
+            got = [(t, c) for t, c in self._resolve_c_include(module, src_file)
+                   if t != src_file and t in self.file_keys]
+            if not got:
+                return self._external_import(src_file, module, d)
+            self.report["imports_internal"] += 1
+            out = []
+            for target, conf in got:
+                self.c_includes[src_file].append((target, conf == "EXTRACTED"))
+                score = {"EXTRACTED": 1.0, "INFERRED": 0.8}.get(conf, 0.4)
+                out.append(EdgeRec(src_file, target, "imports", conf, score, score,
+                                   src_file, d.get("line", 0)))
+            return out
         else:
             target = self._resolve_pathish(module, src_file)
         if target and target != src_file and target in self.file_keys:
             self.report["imports_internal"] += 1
-            return [EdgeRec(src_file, target, "imports", "EXTRACTED", 1.0, 1.0,
+            conf, score = ("INFERRED", 0.8) if getattr(self, "_pathish_guess", False) \
+                and lang != "python" else ("EXTRACTED", 1.0)
+            return [EdgeRec(src_file, target, "imports", conf, score, score,
                             src_file, d.get("line", 0))]
         return self._external_import(src_file, module, d)
 
@@ -174,6 +439,11 @@ class Linker:
                 top = module.split(".")[0]
                 if top and top not in _STDLIB:
                     pkg = top
+                if pkg and any(m == top or m.endswith("." + top) for m in self.py_modules):
+                    # the repo HAS modules of that name (just not uniquely
+                    # resolvable from here): it is not an external package
+                    self.report["imports_ambiguous_internal"] += 1
+                    return []
         elif src_file.endswith((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts")):
             if module and not module.startswith((".", "/")):
                 parts = module.split("/")
@@ -207,23 +477,36 @@ class Linker:
                         src_file, d.get("line", 0))]
 
     def _resolve_pathish(self, spec: str, from_file: str) -> str | None:
-        """Resolve JS/C/ruby-style path imports and lone stems to a corpus file."""
+        """Resolve JS/ruby/lua-style path imports to a corpus file OF THE SAME
+        LANGUAGE FAMILY. Relative paths are exact; anything else is a guess
+        (`self._pathish_guess`). A bare one-word JS/TS specifier (`'events'`,
+        `'assert'`, `'react'`) is a package or a Node builtin — never a repo
+        file that happens to share the stem (events.rs, assert.ts)."""
+        self._pathish_guess = False
         base = posixpath.dirname(from_file)
+        fam = _family(from_file)
         if spec.startswith("."):
             cand = posixpath.normpath(posixpath.join(base, spec))
-            for suffix in ("", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".rb", ".lua", ".sol",
-                           "/index.js", "/index.ts"):
+            for suffix in ("", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".d.ts",
+                           ".rb", ".lua", ".sol", "/index.js", "/index.ts", "/index.tsx"):
                 if cand + suffix in self.files:
                     return cand + suffix
             return None
+        if fam == "js" and "/" not in spec.lstrip("@").split("/", 1)[-1] and not spec.startswith("/"):
+            return None                           # 'events', '@scope/pkg': a package
         stem = posixpath.basename(spec)
-        hits = sorted(set(self.by_stem.get(stem, [])))
-        if len(hits) == 1:
-            return hits[0]
+        hits = sorted({h for h in self.by_stem.get(stem, []) if _family(h) == fam})
+        if "/" in spec:
+            # baseUrl / alias style `src/utils/x`: the whole path must match
+            tail = spec.lstrip("@~/")
+            hits = [h for h in hits if posixpath.splitext(h)[0].endswith(tail)
+                    or posixpath.dirname(h).endswith(tail)]
         if len(hits) > 1:
             same_dir = [h for h in hits if posixpath.dirname(h) == base]
-            if len(same_dir) == 1:
-                return same_dir[0]
+            hits = same_dir if len(same_dir) == 1 else hits
+        if len(hits) == 1:
+            self._pathish_guess = True
+            return hits[0]
         return None
 
     def _resolve_call(self, d: dict) -> list[EdgeRec]:
@@ -234,15 +517,22 @@ class Linker:
         if cls == "__inherits__":
             e = self._resolve_inherit(d)
             return [e] if e else []
+        if cls and src_file.endswith(".sol"):
+            got = self._resolve_sol_call(d)
+            if got is not None:
+                return got
+            d = dict(d, cls=None)             # free function / global: bare-name rules
+            cls = None
 
         if module:
             # import-guided: helper.transform() / from pkg import f; f()
             target_file = self._resolve_py_module(module, src_file)
+            conf, score = self._py_conf()
             if target_file:
-                tkey = self._find_symbol(target_file, name)
+                tkey = self._find_symbol_py(target_file, name)
                 if tkey and tkey != caller:
                     self.report["calls_resolved"] += 1
-                    return [EdgeRec(caller, tkey, "calls", "EXTRACTED", 1.0, 1.0,
+                    return [EdgeRec(caller, tkey, "calls", conf, score, score,
                                     src_file, line)]
                 self.report["calls_unresolved"] += 1
                 return []
@@ -251,11 +541,12 @@ class Linker:
             if len(parts) == 2:
                 target_file = self._resolve_py_module(
                     ("." * (len(module) - len(module.lstrip(".")))) + parts[0], src_file)
+                conf, score = self._py_conf()
                 if target_file:
                     tkey = self._find_symbol(target_file, f"{parts[1]}.{name}")
                     if tkey and tkey != caller:
                         self.report["calls_resolved"] += 1
-                        return [EdgeRec(caller, tkey, "calls", "EXTRACTED", 1.0, 1.0,
+                        return [EdgeRec(caller, tkey, "calls", conf, score, score,
                                         src_file, line)]
             # not in the corpus: a boundary crossing, not a failure
             top = module.lstrip(".").split(".")[0]
@@ -267,6 +558,8 @@ class Linker:
                 self.report["calls_unresolved"] += 1
             return []
 
+        if cls and src_file.endswith((".py", ".pyi")):
+            return self._resolve_py_method(d)
         if cls:
             # self.method() or typed receiver: same file first, then unique class
             key = f"{src_file}::{cls}.{name}"
@@ -285,17 +578,36 @@ class Linker:
             self.report["calls_unresolved"] += 1
             return []
 
-        # bare name: local file first (EXTRACTED), then unique global (INFERRED)
+        if src_file.endswith(_C_EXTS):
+            return self._resolve_c_call(d)
+
+        # bare name: local file first, then unique global (INFERRED)
         local = f"{src_file}::{name}"
         if local in self.node_keys and local != caller:
             self.report["calls_resolved"] += 1
-            return [EdgeRec(caller, local, "calls", "EXTRACTED", 1.0, 1.0,
-                            src_file, line)]
+            if src_file.endswith((".py", ".pyi")):
+                return [EdgeRec(caller, local, "calls", "EXTRACTED", 1.0, 1.0,
+                                src_file, line)]
+            # name-only extractors (Rust, TS, Go, ... without a type model):
+            # a same-file name match is a guess, never EXTRACTED; with several
+            # same-named definitions in the file (`impl A {fn f}` / `impl B {fn f}`)
+            # every one is a candidate
+            twins = [k for k in self.by_name.get(name, ())
+                     if k.split("::")[0] == src_file and k != caller]
+            if len(twins) > 1:
+                return [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.4, 0.4, src_file, line)
+                        for k in sorted(twins)]
+            return [EdgeRec(caller, local, "calls", "INFERRED", 0.8, 0.8, src_file, line)]
         if name in _COMMON_NAMES or len(name) < 3:
             self.report["calls_skipped_common"] += 1
             return []
         cands = [k for k in self.by_name.get(name, ())
                  if self.kind_of.get(k) in ("function", "class", "macro") and k != caller]
+        if src_file.endswith(".sol"):
+            # Solidity sees only what its import graph brings in: a test
+            # contract's `setTick` is never a candidate for CLPool's call
+            reach = self._sol_import_closure(src_file)
+            cands = [k for k in cands if k.split("::")[0] in reach]
         if len(cands) == 1:
             self.report["calls_resolved"] += 1
             return [EdgeRec(caller, cands[0], "calls", "INFERRED", 0.8, 0.8,
@@ -311,23 +623,911 @@ class Linker:
             # silently dropping — visible uncertainty beats a blind spot
             self.report["calls_ambiguous"] += 1
             return [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.25, 0.25,
-                            src_file, line) for k in sorted(cands)[:3]]
+                            src_file, line) for k in sorted(cands)]
         if cands:
             self.report["calls_dropped_too_many"] += 1
         else:
             self.report["calls_unresolved"] += 1
         return []
 
+    # -- indirect calls: registrations, callbacks, slot dispatch -----------------
+    def _c_function(self, name: str, src_file: str,
+                    kinds: tuple[str, ...] = ("function",)) -> tuple[list[str], str, float]:
+        """Resolve a C identifier used as a VALUE (registered, passed as an
+        argument) with the same include-visibility rules as calls."""
+        keys, conf, score, _how = self._resolve_c_name(name, src_file, kinds)
+        return keys, conf, score
+
+    def _resolve_indirect(self, regs: list[dict], fnargs: list[dict],
+                          dispatches: list[dict], members: list[dict]) -> list[EdgeRec]:
+        out: list[EdgeRec] = []
+        slots: dict[str, set[str]] = defaultdict(set)       # field -> struct types
+        slot_size: dict[tuple[str, str], int] = defaultdict(int)
+
+        def slot(stype: str | None, field: str) -> str:
+            st = stype or "?"
+            key = f"slot::{st}.{field}"
+            if key not in self.ext_nodes:
+                self.ext_nodes[key] = NodeRec(
+                    key, f"{st}.{field}", "slot", None, None, None,
+                    f"function-pointer slot .{field}"
+                    + (f" of struct {stype}" if stype else " (struct type unknown)"),
+                    None, {"struct": stype, "field": field})
+            return key
+
+        for d in regs:
+            holder, src_file = d["src_key"], d.get("file", "")
+            if holder not in self.node_keys:
+                continue
+            keys, conf, score = self._c_function(d["name"], src_file)
+            if not keys:
+                self.report["registrations_unresolved"] += 1
+                continue
+            self.report["registrations"] += 1
+            for k in keys:
+                out.append(EdgeRec(holder, k, "registers", conf, score, score,
+                                   src_file, d.get("line", 0)))
+            if d.get("field"):
+                sk = slot(d.get("stype"), d["field"])
+                slots[d["field"]].add(d.get("stype") or "?")
+                slot_size[(d.get("stype") or "?", d["field"])] += 1
+                for k in keys:
+                    sconf = conf if d.get("stype") else ("INFERRED" if conf == "EXTRACTED" else conf)
+                    out.append(EdgeRec(sk, k, "may_call", sconf, min(score, 0.9),
+                                       min(score, 0.9), src_file, d.get("line", 0)))
+
+        for d in fnargs:
+            caller, src_file = d["src_key"], d.get("file", "")
+            if caller not in self.node_keys:
+                continue
+            keys, conf, score = self._c_function(d["name"], src_file,
+                                                 ("function", "variable"))
+            if not keys:
+                continue
+            self.report["callbacks"] += 1
+            for k in keys:
+                out.append(EdgeRec(caller, k, "registers", conf, score, score,
+                                   src_file, d.get("line", 0)))
+            # NOTE: no `recv --may_call--> fn` edge. The callee a callback is
+            # handed to (INIT_WORK, request_irq, register_*_ops) is a hub with
+            # thousands of callers; linking through it made every one of them a
+            # false "dependent" of fn (cold attack 2026-09-30, finding C3).
+
+        member_types: dict[str, set[str]] = defaultdict(set)
+        member_of: dict[tuple[str, str], set[str]] = defaultdict(set)   # (struct, field) -> type
+        for d in members:
+            member_types[d["field"]].add(d["name"])
+            if d.get("stype"):
+                member_of[(d["stype"], d["field"])].add(d["name"])
+        for d in dispatches:
+            caller, field_name = d["src_key"], d["field"]
+            types = slots.get(field_name)
+            if not types or caller not in self.node_keys:
+                self.report["dispatch_no_slot"] += 1
+                continue
+            typed = sorted(t for t in types if t != "?")
+            prev = d.get("prev")
+            exact = None
+            if d.get("stype"):
+                # declared types all the way: `struct Qdisc *q; q->ops->change()`
+                cur = {d["stype"]}
+                for hop in [h for h in (d.get("recv") or "").split(".") if h]:
+                    cur = set().union(*(member_of.get((t, hop), set()) for t in cur))
+                if len(cur) == 1 and next(iter(cur)) in types:
+                    exact = next(iter(cur))
+            narrowed = sorted(set(typed) & member_types.get(prev, set())) if prev else []
+            if exact:
+                targets, conf, score = [exact], "EXTRACTED", 0.9
+                types = {exact}                       # no `?` fallback: the type is known
+            elif narrowed:
+                targets, conf, score = narrowed, "INFERRED", 0.6
+            else:
+                targets, conf, score = typed, "AMBIGUOUS", 0.3
+            if len(targets) > 8:
+                self.report["dispatch_capped"] += 1
+                targets = sorted(targets, key=lambda t: -slot_size[(t, field_name)])[:8]
+            if "?" in types:
+                targets = targets + ["?"]
+            self.report["dispatches"] += 1
+            for t in targets:
+                tconf, tscore = (conf, score) if t != "?" else ("AMBIGUOUS", 0.3)
+                out.append(EdgeRec(caller, f"slot::{t}.{field_name}", "calls_slot",
+                                   tconf, tscore, tscore, d.get("file", ""), d.get("line", 0)))
+        return out
+
+    # -- Python: classes, MRO, re-exports ------------------------------------------
+    def _py_index(self, inherits: list[dict]) -> None:
+        self.py_bases: dict[str, list[str]] = defaultdict(list)
+        self.py_children: dict[str, list[str]] = defaultdict(list)
+        self.py_external_base: set[str] = set()   # classes with a base outside the repo
+        for d in inherits:
+            e = self._resolve_inherit(d)
+            if e is not None:
+                self.py_bases[e.src].append(e.dst)
+                self.py_children[e.dst].append(e.src)
+            elif d["name"] != "object":
+                self.py_external_base.add(d["caller_key"])
+
+    def _py_mro(self, start: str, _depth: int = 0) -> list[str]:
+        """Python's method resolution order: C3 linearization (a diamond
+        `D(B, C)`, `B(A)`, `C(A)` gives D, B, C, A — not depth-first D, B, A, C).
+        Inconsistent or very deep hierarchies fall back to depth-first."""
+        cache = self.__dict__.setdefault("_py_mro_cache", {})
+        if start in cache:
+            return cache[start]
+        bases = list(self.py_bases.get(start, []))
+        if not bases or _depth > 40:
+            out = [start]
+        else:
+            seqs = [list(self._py_mro(b_, _depth + 1)) for b_ in bases] + [bases]
+            out = [start]
+            while True:
+                seqs = [q for q in seqs if q]
+                if not seqs:
+                    break
+                for q in seqs:
+                    head = q[0]
+                    if not any(head in r[1:] for r in seqs):
+                        break
+                else:
+                    out = None                          # inconsistent: DFS fallback
+                    break
+                out.append(head)
+                for q in seqs:
+                    if q and q[0] == head:
+                        q.pop(0)
+            if out is None or start in out[1:]:
+                out, seen, stack = [], set(), [start]
+                while stack:
+                    c = stack.pop(0)
+                    if c in seen:
+                        continue
+                    seen.add(c)
+                    out.append(c)
+                    stack = list(self.py_bases.get(c, [])) + stack
+        cache[start] = out
+        return out
+
+    def _py_descendants(self, start: str) -> list[str]:
+        out, seen, todo = [], {start}, [start]
+        while todo:
+            for ch in self.py_children.get(todo.pop(), []):
+                if ch not in seen:
+                    seen.add(ch)
+                    out.append(ch)
+                    todo.append(ch)
+        return out
+
+    def _py_class(self, cls: str, src_file: str, cls_module: str | None) -> tuple[str | None, str]:
+        """(class key, how) for a receiver class: imported module first, then
+        this file, then a unique class of that name ("guess")."""
+        if cls_module:
+            target = self._resolve_py_module(cls_module, src_file)
+            if target is None:
+                parts = cls_module.lstrip(".").rsplit(".", 1)
+                if len(parts) == 2:
+                    target = self._resolve_py_module(
+                        "." * (len(cls_module) - len(cls_module.lstrip("."))) + parts[0],
+                        src_file)
+            if target is None:
+                return None, "external"           # requests.Session is not ours
+            how = "guess" if getattr(self, "_py_last_guess", False) else "import"
+            k = self._find_symbol(target, cls)
+            return (k, how) if k and self.kind_of.get(k) == "class" else (None, "missing")
+        local = f"{src_file}::{cls}"
+        if self.kind_of.get(local) == "class":
+            return local, "local"
+        classes = self.by_class.get(cls, [])
+        if len(classes) == 1:
+            return classes[0], "guess"
+        return None, "missing"
+
+    def _resolve_py_method(self, d: dict) -> list[EdgeRec]:
+        caller, name = d["caller_key"], d["name"]
+        src_file, line, cls = d.get("file", ""), d.get("line", 0), d.get("cls")
+        sup = cls.startswith("super:")
+        via_self = cls.startswith("self:")   # only self./cls. calls can hit an override
+        cname = cls[6:] if sup else (cls[5:] if via_self else cls)
+        start, how = self._py_class(cname, src_file, d.get("cls_module"))
+        if start is None:
+            self.report["calls_external" if how == "external" else "calls_unresolved"] += 1
+            return []
+        chain = self._py_mro(start)
+        if sup:
+            chain = chain[1:]
+        conf, score = ("INFERRED", 0.8) if how == "guess" else ("EXTRACTED", 1.0)
+        out: list[EdgeRec] = []
+        for i, c in enumerate(chain):
+            mkey = f"{c}.{name}"
+            variants = self.py_variants.get(mkey)
+            if variants and mkey in self.node_keys:
+                # `if PY38: def run() / else: def run()` inside the class body
+                self.report["calls_ambiguous"] += 1
+                return [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.4, 0.4, src_file, line)
+                        for k in [mkey] + variants if k != caller]
+            if mkey in self.node_keys and mkey != caller:
+                # a base outside the repo (dict, threading.Thread) earlier in
+                # the MRO may define it first: then this is only a candidate
+                if any(x in self.py_external_base for x in chain[:i + 1]) and c != start:
+                    conf, score = "AMBIGUOUS", 0.4
+                out.append(EdgeRec(caller, mkey, "calls", conf, score, score, src_file, line))
+                break
+        if not out and any(x in self.py_external_base for x in chain):
+            self.report["calls_external"] += 1   # inherited from an external base
+        if via_self and not sup:
+            # `self.hook()` in Base runs whatever the INSTANCE's class resolves:
+            # an override in a subclass, or a method a sibling base supplies
+            # (`class Final(LoggingMixin, Storage)`: LoggingMixin's self.save()
+            # runs Storage.save) — walk each descendant's own MRO
+            have = {e.dst for e in out}
+            for c in self._py_descendants(start):
+                for m in self._py_mro(c):
+                    mkey = f"{m}.{name}"
+                    if mkey in self.node_keys:
+                        if mkey != caller and mkey not in have:
+                            have.add(mkey)
+                            out.append(EdgeRec(caller, mkey, "calls", "INFERRED", 0.7, 0.7,
+                                               src_file, line))
+                        break
+        self.report["calls_resolved" if out else "calls_unresolved"] += 1
+        return out
+
+    def _find_symbol_py(self, file: str, name: str, depth: int = 4) -> str | None:
+        """`name` defined in `file`, or re-exported by it (`from .impl import
+        helper` in pkg/__init__.py), followed up to `depth` hops."""
+        k = self._find_symbol(file, name)
+        if k or depth == 0:
+            return k
+        for mod, sym, level in self.py_reexports.get(file, {}).get(name, []):
+            target = self._resolve_py_module(("." * level) + mod, file) if mod or level else None
+            if target is None and sym:
+                target = self._resolve_py_module(
+                    ("." * level) + (f"{mod}.{sym}" if mod else sym), file)
+                if target:
+                    return target if target in self.file_keys else None
+            if target:
+                got = self._find_symbol_py(target, sym, depth - 1)
+                if got:
+                    return got
+        if not name.startswith("_"):
+            # `from .impl import *` in pkg/__init__.py re-exports impl's public names
+            for mod, _sym, level in self.py_reexports.get(file, {}).get("*", []):
+                target = self._resolve_py_module(("." * level) + mod, file)
+                if target and target != file:
+                    got = self._find_symbol_py(target, name, depth - 1)
+                    if got:
+                        return got
+        return None
+
+    # -- Solidity: inheritance-aware internal calls and interface slots -------
+    def _sol_remappings(self) -> list[tuple[str, str]]:
+        got = getattr(self, "_sol_remaps", None)
+        if got is not None:
+            return got
+        out: list[tuple[str, str]] = []
+        root = self.store.get_meta("root")
+        if root:
+            import os
+            import re as _re
+            texts = []
+            for fname in ("remappings.txt", "foundry.toml"):
+                p = os.path.join(root, fname)
+                if os.path.isfile(p):
+                    try:
+                        texts.append(open(p, encoding="utf-8", errors="replace").read())
+                    except OSError:
+                        pass
+            for t in texts:
+                for m in _re.finditer(r"""['"]?([@\w./-]+/?)=([\w./-]+)['"]?""", t):
+                    out.append((m.group(1), m.group(2)))
+        out.sort(key=lambda pr: -len(pr[0]))         # longest prefix wins
+        self._sol_remaps = out
+        return out
+
+    def _resolve_sol_import(self, spec: str, src_file: str) -> str | None:
+        if spec.startswith("."):
+            cand = posixpath.normpath(posixpath.join(posixpath.dirname(src_file), spec))
+            return cand if cand in self.files else None
+        for prefix, target in self._sol_remappings():
+            if spec.startswith(prefix):
+                cand = posixpath.normpath(target + spec[len(prefix):])
+                if cand in self.files:
+                    return cand
+        if spec in self.files:
+            return spec
+        # node_modules / lib layouts: the longest unique path suffix
+        parts = spec.split("/")
+        for i in range(len(parts) - 1):
+            suffix = "/".join(parts[i:])
+            hits = [f for f in self.files if f.endswith("/" + suffix)]
+            if len(hits) == 1:
+                return hits[0]
+            if hits:
+                return None
+        return None
+
+    def _sol_import_closure(self, src_file: str) -> set[str]:
+        cache = getattr(self, "_sol_clos", None)
+        if cache is not None and src_file in cache:
+            return cache[src_file]
+        seen, todo = {src_file}, [src_file]
+        while todo:
+            f = todo.pop()
+            for g in self.sol_imports.get(f, ()):
+                if g not in seen:
+                    seen.add(g)
+                    todo.append(g)
+        if cache is not None:
+            cache[src_file] = seen
+        return seen
+
+    def _sol_contract(self, name: str, src_file: str) -> str | None:
+        """Contract/interface/library key for `name` as seen from `src_file`:
+        import aliases first; with several same-named contracts (a test copy
+        of IERC20), the one reachable through the file's imports."""
+        name = self.sol_aliases.get(src_file, {}).get(name, name)
+        local = f"{src_file}::{name}"
+        if self.kind_of.get(local) in _SOL_CONTRACT_KINDS:
+            return local
+        cands = [k for k in self.by_class.get(name, ())
+                 if self.kind_of.get(k) in _SOL_CONTRACT_KINDS]
+        if len(cands) == 1:
+            return cands[0]
+        if cands:
+            reach = self._sol_import_closure(src_file)
+            near = [k for k in cands if k.split("::")[0] in reach]
+            if len(near) == 1:
+                return near[0]
+            self.report["sol_contract_ambiguous"] += 1
+        return None
+
+    def _sol_index(self, inherits: list[dict]) -> None:
+        """child contract -> base contracts (literal `is A, B` lists)."""
+        self.sol_bases: dict[str, list[str]] = defaultdict(list)
+        self.sol_children: dict[str, list[str]] = defaultdict(list)
+        self._sol_lin_cache: dict[str, list[str]] = {}
+        self.sol_unresolved_base: set[str] = set()
+        for d in inherits:
+            base = self._sol_contract(d["name"], d.get("file", ""))
+            if not base:
+                self.sol_unresolved_base.add(d["caller_key"])
+            child = d["caller_key"]
+            if base and base != child:
+                self.sol_bases[child].append(base)
+                self.sol_children[base].append(child)
+        self.sol_free: dict[str, list[str]] = defaultdict(list)
+        self.sol_state_type: dict[str, str] = {}
+        for r in self.store.conn.execute(
+                "SELECT n.key, n.meta FROM nodes n WHERE n.kind = 'state_var'"):
+            try:
+                t = json.loads(r["meta"]).get("type", "") if r["meta"] else ""
+            except json.JSONDecodeError:
+                t = ""
+            words = [w for w in t.split() if w not in (
+                "public", "private", "internal", "immutable", "constant", "override")]
+            if words:
+                self.sol_state_type[r["key"]] = words[-1]
+        # (contract, method) -> [(key, arity)] incl. overloads `C.f@12`
+        self.sol_methods: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
+        self.sol_ptypes: dict[str, list[str]] = {}
+        for r in self.store.conn.execute(
+                "SELECT n.key, n.meta FROM nodes n JOIN files f ON n.file_id=f.id "
+                "WHERE f.path LIKE '%.sol' AND n.kind IN "
+                "('function','modifier','constructor','fallback','receive') "
+                "AND (n.meta IS NULL OR n.meta NOT LIKE '%\"unresolved\": true%')"):
+            path, _, qual = r["key"].partition("::")
+            cname, _, meth = qual.rpartition(".")
+            meth = meth.split("@")[0]
+            if not cname:                          # free (file-level) function
+                self.sol_free[meth].append(r["key"])
+                continue
+            try:
+                arity = int(json.loads(r["meta"]).get("arity", -1)) if r["meta"] else -1
+            except (ValueError, json.JSONDecodeError):
+                arity = -1
+            self.sol_methods[(f"{path}::{cname}", meth)].append((r["key"], arity))
+            try:
+                pt = json.loads(r["meta"]).get("param_types") if r["meta"] else None
+            except json.JSONDecodeError:
+                pt = None
+            if pt:
+                self.sol_ptypes[r["key"]] = pt
+
+    def _sol_descendants(self, start: str) -> list[str]:
+        out, seen, todo = [], {start}, [start]
+        while todo:
+            c = todo.pop()
+            for ch in self.sol_children.get(c, []):
+                if ch not in seen:
+                    seen.add(ch)
+                    out.append(ch)
+                    todo.append(ch)
+        return out
+
+    def _sol_linearized(self, start: str) -> list[str]:
+        """Solidity's C3 linearization (most derived first). Bases are listed
+        "most base-like" first in source, so they are merged right-to-left:
+        L(X) = X + merge(L(Bn), ..., L(B1), [Bn, ..., B1]). Falls back to a
+        breadth-first order if the hierarchy cannot be linearized."""
+        cache = self._sol_lin_cache
+        if start in cache:
+            return cache[start]
+        cache[start] = [start]                    # cycle guard
+        bases = list(reversed(self.sol_bases.get(start, [])))
+        seqs = [list(self._sol_linearized(b)) for b in bases] + [list(bases)]
+        out = [start]
+        while any(seqs):
+            seqs = [q for q in seqs if q]
+            for q in seqs:
+                head = q[0]
+                if not any(head in r[1:] for r in seqs):
+                    break
+            else:                                  # inconsistent: BFS fallback
+                rest, seen = [], set(out)
+                for q in seqs:
+                    for x in q:
+                        if x not in seen:
+                            seen.add(x)
+                            rest.append(x)
+                out += rest
+                break
+            out.append(head)
+            for q in seqs:
+                if q and q[0] == head:
+                    q.pop(0)
+        cache[start] = out
+        return out
+
+    def _sol_pick(self, overloads: list[tuple[str, int]], arity: int | None,
+                  caller: str) -> tuple[list[str], str]:
+        cands = [(k, a) for k, a in overloads if k != caller]
+        if not cands:
+            return [], ""
+        if len(cands) == 1:
+            return [cands[0][0]], "EXTRACTED"
+        if arity is not None:
+            by_arity = [k for k, a in cands if a == arity]
+            if len(by_arity) == 1:
+                return by_arity, "EXTRACTED"
+        return sorted(k for k, _a in cands), "AMBIGUOUS"
+
+    def _resolve_sol_lib(self, d: dict, libs: list[str]) -> list[EdgeRec]:
+        """`x.f(a)` under `using L1 for T; using L2 for T`: candidates are every
+        attached library's `f` whose arity and parameter types fit `(x, a)`,
+        as the compiler would pick. One left = that one; several = AMBIGUOUS;
+        receiver of unknown type = never better than INFERRED."""
+        caller, name = d["caller_key"], d["name"]
+        src_file, line, arity = d.get("file", ""), d.get("line", 0), d.get("arity")
+        types = d.get("types") or []
+        cands: list[str] = []
+        for lib in libs:
+            lk = self._sol_contract(lib, src_file)
+            for k, a in self.sol_methods.get((lk, name), []) if lk else []:
+                if k == caller or (arity is not None and a >= 0 and a != arity):
+                    continue
+                pt = self.sol_ptypes.get(k, [])
+                if all(_sol_compat(want, have) for want, have in zip(types, pt)):
+                    cands.append(k)
+        cands = sorted(set(cands))
+        if not cands:
+            return []
+        self._sol_typed_sites.add((caller, line, name))
+        if len(cands) == 1:
+            conf = "EXTRACTED" if types and types[0] else "INFERRED"
+        else:
+            conf = "AMBIGUOUS"
+        self.report["calls_resolved" if conf != "AMBIGUOUS" else "calls_ambiguous"] += 1
+        score = {"EXTRACTED": 1.0, "INFERRED": 0.8}.get(conf, 0.4)
+        return [EdgeRec(caller, k, "calls", conf, score, score, src_file, line) for k in cands]
+
+    def _resolve_sol_call(self, d: dict) -> list[EdgeRec] | None:
+        """Internal / inherited / super / library / constructor calls in .sol.
+        None = not handled here (fall back to bare-name resolution)."""
+        caller, name, cls = d["caller_key"], d["name"], d.get("cls")
+        src_file, line, arity = d.get("file", ""), d.get("line", 0), d.get("arity")
+        mode = "internal"
+        if cls and cls.startswith("lib:"):
+            return self._resolve_sol_lib(d, cls[4:].split(","))
+        elif cls and cls.startswith("super:"):
+            mode, cls = "super", cls[6:]
+        start = self._sol_contract(cls, src_file) if cls else None
+        if start:
+            chain = self._sol_linearized(start)
+            if mode == "super":
+                chain = chain[1:]
+            for c in chain:
+                overloads = self.sol_methods.get((c, name))
+                if not overloads:
+                    continue
+                keys, conf = self._sol_pick(overloads, arity, caller)
+                if not keys:
+                    continue
+                self.report["calls_resolved" if conf == "EXTRACTED" else "calls_ambiguous"] += 1
+                score = 1.0 if conf == "EXTRACTED" else 0.4
+                out = [EdgeRec(caller, k, "calls", conf, score, score, src_file, line)
+                       for k in keys]
+                if mode == "internal":
+                    # a virtual hook called from contract X runs the override of
+                    # whichever descendant of X the instance is (H3)
+                    for desc in self._sol_descendants(start):
+                        for k, _a in self.sol_methods.get((desc, name), []):
+                            if k != caller and k not in keys:
+                                out.append(EdgeRec(caller, k, "calls", "INFERRED", 0.7,
+                                                   0.7, src_file, line))
+                return out
+        if mode == "lib":
+            return []                         # speculative `using L for T` probe: silent
+        # not in the inheritance chain: only a FREE function can be meant —
+        # never another contract's internal function (an unresolved base, e.g.
+        # an uninitialized OpenZeppelin submodule, must not be "found" elsewhere)
+        frees = self.sol_free.get(name, [])
+        if frees:
+            reach = self._sol_import_closure(src_file)
+            pick = [k for k in frees if k.split("::")[0] in reach]   # must be imported
+            if not pick:
+                self.report["calls_unresolved"] += 1
+                return []
+            conf = "EXTRACTED" if len(pick) == 1 else "AMBIGUOUS"
+            score = {"EXTRACTED": 1.0, "INFERRED": 0.8}.get(conf, 0.4)
+            self.report["calls_resolved"] += 1
+            return [EdgeRec(caller, k, "calls", conf, score, score, src_file, line)
+                    for k in sorted(pick) if k != caller]
+        self.report["calls_unresolved"] += 1
+        return []
+
+    def _resolve_sol_guard(self, d: dict) -> list[EdgeRec]:
+        """`function f() onlyOwner` -> the modifier visible from the contract
+        (own or inherited); the per-file placeholder only if none is."""
+        got = self._resolve_sol_call(dict(d, guard=False))
+        got = [e for e in got if self.kind_of.get(e.dst) == "modifier"]
+        if not got:
+            contract = d["caller_key"].rpartition(".")[0]
+            ph = f"{contract}.{d['name']}"
+            if ph in self.node_keys:
+                got = [EdgeRec(d["caller_key"], ph, "guarded_by", "EXTRACTED", 1.0, 1.0,
+                               d.get("file", ""), d.get("line", 0))]
+        for e in got:
+            e.relation = "guarded_by"
+        return got
+
+    def _resolve_sol_dispatch(self, dispatches: list[dict],
+                              usings: list[dict]) -> list[EdgeRec]:
+        """`IERC20(t).transfer(` / `pool.settle(` -> slot T.method -> the
+        definition visible on T (T itself or inherited) plus every override /
+        implementation in contracts deriving from T. Slots are keyed by the
+        RESOLVED contract (two `IPool`s never merge) and, when T overloads the
+        method, by argument count. `using L for T global` from any file adds
+        the library / free-function targets."""
+        out: list[EdgeRec] = []
+        global_using: dict[str, list[str]] = defaultdict(list)
+        for u in usings:
+            global_using[u.get("stype") or ""].append(u["name"])
+        impls_done: set[str] = set()
+        for d in dispatches:
+            caller, stype, meth = d["src_key"], d.get("stype"), d["field"]
+            src_file, line, arity = d.get("file", ""), d.get("line", 0), d.get("arity")
+            if not stype and d.get("prev") and caller in self.node_keys:
+                # `vault.settle()`: `vault` may be a state variable of this
+                # contract or of any base — its declared type types the call
+                contract = caller.rpartition(".")[0]
+                for c in self._sol_linearized(contract) if contract in self.node_keys else []:
+                    t = self.sol_state_type.get(f"{c}.{d['prev']}")
+                    if t:
+                        stype = t
+                        self._sol_typed_sites.add((caller, line, meth))
+                        break
+            if caller not in self.node_keys or not stype:
+                continue
+            for lib in global_using.get(stype, []):
+                lk = self._sol_contract(lib, src_file)
+                if lk and (lk, meth) in self.sol_methods:
+                    keys, conf = self._sol_pick(self.sol_methods[(lk, meth)],
+                                                None if arity is None else arity + 1, caller)
+                    out += [EdgeRec(caller, k, "calls", conf, 1.0, 1.0, src_file, line)
+                            for k in keys]
+                elif lib == meth and self.sol_free.get(meth):
+                    out += [EdgeRec(caller, k, "calls", "INFERRED", 0.8, 0.8, src_file, line)
+                            for k in self.sol_free[meth]]
+            base = self._sol_contract(stype, src_file)
+            chain = self._sol_linearized(base) if base else []
+            overloads = [x for c in chain for x in self.sol_methods.get((c, meth), [])]
+            suffix = f"/{arity}" if arity is not None and len(overloads) > 1 else ""
+            sk = f"slot::{base or stype}.{meth}{suffix}"
+            tname = base.split("::")[-1] if base else stype
+            if sk not in self.ext_nodes:
+                self.ext_nodes[sk] = NodeRec(
+                    sk, f"{tname}.{meth}", "slot", None, None, None,
+                    f"external call target {tname}.{meth}"
+                    + (f" ({arity} args)" if suffix else ""), None,
+                    {"struct": tname, "field": meth, "language": "solidity",
+                     "contract": base})
+            self.report["dispatches"] += 1
+            out.append(EdgeRec(caller, sk, "calls_slot", "EXTRACTED", 1.0, 1.0, src_file, line))
+            if sk in impls_done:
+                continue
+            impls_done.add(sk)
+            if not base:
+                self.report["dispatch_external_type"] += 1   # interface not in repo
+                continue
+            want = None if not suffix else arity
+            for c in chain:                                  # T itself or inherited
+                ov = self.sol_methods.get((c, meth))
+                if ov:
+                    keys, conf = self._sol_pick(ov, want, "")
+                    for k in keys:
+                        out.append(EdgeRec(sk, k, "may_call", conf, 0.9, 0.9, None, None))
+                    break
+            for c in self._sol_descendants(base):            # overrides / implementations
+                ov = self.sol_methods.get((c, meth), [])
+                if want is not None:
+                    ov = [x for x in ov if x[1] == want] or ov
+                for k, _a in ov:
+                    out.append(EdgeRec(sk, k, "may_call", "INFERRED", 0.8, 0.8, None, None))
+        return out
+
+    # -- C/C++: include-graph-aware resolution ------------------------------------
+    def _c_header_index(self) -> dict[str, list[str]]:
+        """'linux/slab.h' -> every file ending in /linux/slab.h (all path suffixes)."""
+        idx = getattr(self, "_c_suffix_idx", None)
+        if idx is None:
+            idx = defaultdict(list)
+            for f in self.files:
+                if f.endswith(_C_EXTS):
+                    parts = f.split("/")
+                    for i in range(len(parts)):
+                        idx["/".join(parts[i:])].append(f)
+            self._c_suffix_idx = idx
+        return idx
+
+    def _resolve_c_include(self, spec: str, from_file: str) -> list[tuple[str, str]]:
+        """`#include "x.h"` / `<linux/slab.h>` -> [(repo file, confidence)].
+        Relative to the includer first; otherwise every file whose path ends in
+        the spec, ranked by directory prefix shared with the includer
+        (arch/x86/... -> arch/x86/include/asm/...) then path depth
+        (include/linux/x.h beats tools/include/linux/x.h). A tie means the
+        build configuration decides (`<asm/io.h>` from drivers/: one per
+        arch): ALL tied files are kept, AMBIGUOUS — never an alphabetical pick."""
+        spec = posixpath.normpath(spec.strip())
+        rel = posixpath.normpath(posixpath.join(posixpath.dirname(from_file), spec))
+        if rel in self.files:
+            return [(rel, "EXTRACTED")]
+        cands = [p for p in self._c_header_index().get(spec, []) if _arch_ok(from_file, p)]
+        if not cands and spec.startswith("asm/"):
+            # arch without its own copy: the build maps it to asm-generic
+            cands = [p for p in self._c_header_index().get("asm-generic/" + spec[4:], [])
+                     if _arch_ok(from_file, p)]
+        if not cands:
+            return []
+        # a sub-project's private include root (`tools/include/`,
+        # `tools/virtio/`) is searched only by code INSIDE that sub-project;
+        # the top-level `include/` and arch roots are searched by everyone
+        seen_by_src = [p for p in cands if _include_root_visible(p[:-len(spec)], from_file)]
+        if not seen_by_src and spec.startswith("asm/"):
+            # arch/hexagon has no asm/barrier.h: the build maps it to asm-generic,
+            # never to a tools/ copy
+            seen_by_src = [p for p in self._c_header_index().get("asm-generic/" + spec[4:], [])
+                           if _arch_ok(from_file, p)
+                           and _include_root_visible(p[:-len(spec) - 8], from_file)]
+        if seen_by_src:
+            cands = seen_by_src
+        elif spec in _STD_C_HEADERS or spec.startswith(_STD_C_DIRS):
+            # `<stdio.h>` in a userspace sample: the C library's header, not
+            # a same-named repo file (arch/powerpc/boot/stdio.h, nolibc)
+            return []
+        else:
+            # nothing on a known search path: a nearby file may still be meant
+            # (a driver's own -I dir: dc/inc/resource.h), but never a file
+            # inside a SEPARATE sub-project (tools/: it has its own include/)
+            # — `asm/unistd_32.h` is generated at build time, not tools' copy
+            subs = self._c_subprojects()
+            cands = [p for p in cands if not any(
+                d in subs and not from_file.startswith(d + "/")
+                for d in _prefixes(p))]
+            if not cands:
+                return []
+        if len(cands) == 1:
+            return [(cands[0], "EXTRACTED")]
+        src_parts = from_file.split("/")
+
+        def shared(p: str) -> int:
+            n = 0
+            for a, b in zip(src_parts[:-1], p.split("/")[:-1]):
+                if a != b:
+                    break
+                n += 1
+            return n
+        rank = {p: (-shared(p), p.count("/")) for p in cands}
+        best = min(rank.values())
+        top = sorted(p for p in cands if rank[p] == best)
+        if len(top) == 1:
+            return [(top[0], "INFERRED")]
+        self.report["c_includes_config_dependent"] += 1
+        return [(p, "AMBIGUOUS") for p in top[:_C_MAX_ALTERNATIVES]]
+
+    def _c_subprojects(self) -> set[str]:
+        """Directories that carry their own `include/` tree (`tools`,
+        `tools/testing/selftests/kvm`, `arch/x86`): separate sub-projects."""
+        got = getattr(self, "_c_subs", None)
+        if got is None:
+            got = set()
+            for f in self.files:
+                i = f.find("/include/")
+                if i > 0:
+                    got.add(f[:i])
+            self._c_subs = got
+        return got
+
+    def _c_visible(self, src_file: str) -> tuple[set[str], set[str]]:
+        """(certain, all): files whose declarations `src_file` sees through its
+        transitive #include closure. `certain` follows only includes that were
+        resolved without a choice; `all` also follows inferred/ambiguous ones."""
+        cache = self._c_vis_cache
+        got = cache.get(src_file)
+        if got is not None:
+            return got
+        out = []
+        for only_certain in (True, False):
+            seen = {src_file}
+            todo = [src_file]
+            while todo:
+                f = todo.pop()
+                for g, certain in self.c_includes.get(f, ()):
+                    # arch/x86 code never sees arch/arm64 headers, however a
+                    # generic header in between resolved `<asm/...>`
+                    if (certain or not only_certain) and g not in seen \
+                            and _arch_ok(src_file, g):
+                        seen.add(g)
+                        todo.append(g)
+            out.append(seen)
+        if len(cache) > 256:
+            cache.clear()
+        cache[src_file] = (out[0], out[1])
+        return cache[src_file]
+
+    def _c_config_alts(self, pool: list[str], kinds: tuple[str, ...], src_file: str,
+                       chosen: list[str]) -> list[str]:
+        """Other DEFINITIONS (bodies or macros, never prototypes) of the name in
+        the files `src_file` may include. C allows one definition per
+        translation unit, so any such alternative means a preprocessor choice."""
+        _certain, reach = self._c_visible(src_file)
+        chosen_files = {k.split("::")[0] for k in chosen}
+        return [k for k in pool
+                if self.kind_of.get(k) in kinds and k.split("::")[0] in reach
+                and k.split("::")[0] not in chosen_files
+                and (k in self.c_defs or self.kind_of.get(k) == "macro")
+                and _arch_ok(src_file, k.split("::")[0])]
+
+    def _c_collapse(self, keys: list[str]) -> list[str]:
+        """Same-file declaration + definition of one function: a forward
+        declaration (`static f();` ... `static f() {}`) is the same function —
+        keep the definition. A non-static prototype next to a static stub is
+        the `#ifdef CONFIG_X int f(); #else static inline int f() {} #endif`
+        pattern — two configurations, keep both."""
+        by_file: dict[str, list[str]] = defaultdict(list)
+        for k in keys:
+            by_file[k.split("::")[0]].append(k)
+        out: list[str] = []
+        for f, ks in by_file.items():
+            defs = [k for k in ks if k in self.c_defs or self.kind_of.get(k) == "macro"]
+            decls = [k for k in ks if k not in defs]
+            if defs and decls and all((k in self.c_static) == (defs[0] in self.c_static)
+                                      for k in decls):
+                out.extend(defs)              # forward declaration(s) + body
+            else:
+                out.extend(ks)
+        return sorted(out)
+
+    def _resolve_c_name(self, name: str, src_file: str,
+                        kinds: tuple[str, ...]) -> tuple[list[str], str, float, str]:
+        """(keys, confidence, score, how) for a C identifier used in `src_file`."""
+        pool = list(self.by_name.get(name, ()))
+        if "variable" in kinds:
+            pool += self.var_by_name.get(name, [])
+        here = self._c_collapse([k for k in pool if self.kind_of.get(k) in kinds
+                                 and k.split("::")[0] == src_file])
+        if len(here) == 1:
+            alts = self._c_config_alts(pool, kinds, src_file, here)
+            if alts:
+                # `#ifndef HAVE_ARCH_CSUM_ADD csum_add() {..}` here, and an
+                # included arch header defines csum_add too: one is compiled out
+                return sorted(here + alts)[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, "local-config"
+            return here, "EXTRACTED", 1.0, "local"
+        if len(here) > 1:
+            # one file, several definitions: `#ifdef A f(){..} #else f(){..}`
+            return here[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, "local-ambiguous"
+        cands = [k for k in pool if self.kind_of.get(k) in kinds
+                 and k.split("::")[0] != src_file and _arch_ok(src_file, k.split("::")[0])]
+        if not cands:
+            return [], "", 0.0, "none"
+        certain, reach = self._c_visible(src_file)
+        # `static` = private to the translation unit, which INCLUDES its headers:
+        # a static inline in an included header is visible (copy_from_user),
+        # a static in another .c file never is
+        for tier, files in (("include", certain), ("include-inferred", reach)):
+            seen = self._c_collapse([k for k in cands if k.split("::")[0] in files])
+            if not seen:
+                continue
+            if tier == "include":
+                # a definition reached through an include whose target is a
+                # CHOICE (`<asm/processor.h>`: one per arch) may replace the
+                # certain one: `#ifndef ARCH_HAS_PREFETCHW` generic fallbacks
+                alts = self._c_config_alts(pool, kinds, src_file, seen)
+                if alts:
+                    return sorted(seen + alts)[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, \
+                        "include-config"
+            if len(seen) == 1:
+                return (seen, "EXTRACTED", 0.95, tier) if tier == "include" \
+                    else (seen, "INFERRED", 0.7, tier)
+            return seen[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, tier + "-ambiguous"
+        # not visible through includes: link-time resolution by symbol name
+        cands = [k for k in cands if k not in self.c_static]
+        if name in _COMMON_NAMES or len(name) < 3:
+            return [], "", 0.0, "common"
+        defs = [k for k in cands if k in self.c_defs] or cands
+        if len(defs) == 1:
+            return defs, "INFERRED", 0.8, "global"
+        if 2 <= len(defs) <= 4:
+            src_dir = posixpath.dirname(src_file)
+            near = [k for k in defs if posixpath.dirname(k.split("::")[0]) == src_dir]
+            if len(near) == 1:
+                return near, "INFERRED", 0.6, "near"
+            return sorted(defs), "AMBIGUOUS", 0.25, "global-ambiguous"
+        return [], "", 0.0, "too-many"
+
+    def _resolve_c_call(self, d: dict) -> list[EdgeRec]:
+        caller, name = d["caller_key"], d["name"]
+        src_file, line = d.get("file", ""), d.get("line", 0)
+        keys, conf, score, how = self._resolve_c_name(
+            name, src_file, ("function", "macro"))
+        keys = [k for k in keys if k != caller]
+        if any(k in self.c_weak for k in keys):
+            # a `__weak` default: any non-static strong definition of the same
+            # name (arch/x86/... override) replaces it at link time
+            strong = [k for k in self.by_name.get(name, ()) if self.kind_of.get(k) == "function"
+                      and k in self.c_defs and k not in self.c_static
+                      and k not in self.c_weak and k != caller
+                      and _arch_ok(src_file, k.split("::")[0])]
+            if strong:
+                keys = sorted(set(keys) | set(strong))[:_C_MAX_ALTERNATIVES]
+                conf, score = "AMBIGUOUS", 0.4
+        if src_file.endswith(_CPP_EXTS) and conf == "EXTRACTED":
+            # C++ overloads / namespaces / templates are not modelled
+            conf, score = "INFERRED", 0.7
+        if not keys:
+            self.report["calls_dropped_too_many" if how == "too-many"
+                        else "calls_skipped_common" if how == "common"
+                        else "calls_unresolved"] += 1
+            return []
+        if d.get("via_table"):                # `table[i](...)`: any entry may run
+            conf, score = "AMBIGUOUS", min(score, 0.3)
+        self.report["calls_ambiguous" if conf == "AMBIGUOUS" else "calls_resolved"] += 1
+        if how.startswith("include"):
+            self.report["c_calls_via_include"] += 1
+        return [EdgeRec(caller, k, "calls", conf, score, score, src_file, line)
+                for k in keys]
+
     def _resolve_inherit(self, d: dict) -> EdgeRec | None:
         child, name = d["caller_key"], d["name"]
         src_file, line = d.get("file", ""), d.get("line", 0)
+        if src_file.endswith(".sol"):
+            base = self._sol_contract(name, src_file)
+            if base and base != child:
+                return EdgeRec(child, base, "inherits", "EXTRACTED", 1.0, 1.0, src_file, line)
+            return None
         module = d.get("module")
         if module:
             target_file = self._resolve_py_module(module, src_file)
+            if target_file is None:
+                # `from svc.base import Base` arrives as module "svc.base.Base"
+                parts = module.lstrip(".").rsplit(".", 1)
+                if len(parts) == 2 and parts[1] == name:
+                    target_file = self._resolve_py_module(
+                        "." * (len(module) - len(module.lstrip("."))) + parts[0], src_file)
+            conf, score = self._py_conf()
             if target_file:
-                tkey = self._find_symbol(target_file, name)
+                tkey = self._find_symbol_py(target_file, name)
                 if tkey and tkey != child:
-                    return EdgeRec(child, tkey, "inherits", "EXTRACTED", 1.0, 1.0,
+                    return EdgeRec(child, tkey, "inherits", conf, score, score,
                                    src_file, line)
             return None
         local = f"{src_file}::{name}"
@@ -340,18 +1540,20 @@ class Linker:
         return None
 
     def _c_decl_edges(self) -> list[EdgeRec]:
-        """Header prototype -> implementation edges for C/C++ functions.
+        """Prototype -> implementation edges for C/C++ functions (name+arity).
 
-        This is deliberately name+arity based. If there is one implementation,
-        the edge is EXTRACTED from matching declarations/definitions; if there
-        are several, we leave the relationship absent rather than guess.
+        Candidate bodies: definitions in the declaring file, plus non-static
+        definitions anywhere (a static in another .c file can never be it).
+        One candidate = EXTRACTED. Several (`#ifdef` stub + real body, one
+        body per arch) = AMBIGUOUS edges to each, up to the alternatives cap,
+        instead of no edge at all.
         """
         decls: dict[tuple[str, int], list[tuple[str, str]]] = defaultdict(list)
-        defs: dict[tuple[str, int], list[str]] = defaultdict(list)
+        defs: dict[tuple[str, int], list[tuple[str, str]]] = defaultdict(list)
         for r in self.store.conn.execute(
                 "SELECT n.key, n.name, n.meta, f.path AS fp FROM nodes n "
                 "JOIN files f ON n.file_id=f.id WHERE n.kind='function'"):
-            if not r["fp"].endswith((".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh")):
+            if not r["fp"].endswith(_C_EXTS):
                 continue
             try:
                 meta = json.loads(r["meta"]) if r["meta"] else {}
@@ -361,17 +1563,22 @@ class Linker:
             if meta.get("declaration"):
                 decls[sig].append((r["key"], r["fp"]))
             if meta.get("definition"):
-                defs[sig].append(r["key"])
+                defs[sig].append((r["key"], r["fp"]))
         out: list[EdgeRec] = []
         for sig, ds in decls.items():
-            impls = defs.get(sig, [])
-            if len(impls) != 1:
-                continue
-            impl = impls[0]
             for decl, fp in ds:
-                if decl != impl:
-                    out.append(EdgeRec(decl, impl, "decl_of", "EXTRACTED",
-                                       1.0, 1.0, fp, 0))
+                impls = [k for k, f in defs.get(sig, [])
+                         if f == fp or k not in self.c_static]
+                if not impls:
+                    continue
+                if len(impls) == 1:
+                    if impls[0] != decl:
+                        out.append(EdgeRec(decl, impls[0], "decl_of", "EXTRACTED",
+                                           1.0, 1.0, fp, 0))
+                    continue
+                for impl in sorted(impls)[:_C_MAX_ALTERNATIVES]:
+                    out.append(EdgeRec(decl, impl, "decl_of", "AMBIGUOUS",
+                                       0.5, 0.5, fp, 0))
         return out
 
     def _resolve_link(self, d: dict) -> EdgeRec | None:

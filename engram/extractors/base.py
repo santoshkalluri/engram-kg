@@ -24,6 +24,16 @@ class RawCall:
     line: int = 0
     guarded: bool = False           # call site sits inside a try: body — the
                                     # callee's failure may not propagate
+    ref: bool = False               # referenced, not called: passed as a callback,
+                                    # stored in a table (linked as `registers`)
+    via_table: bool = False         # C `table[i](...)`: any table entry may run
+    arity: int | None = None        # argument count at the call site, when known
+    expands: bool = False           # made by a macro's expansion (linked as `expands`)
+    ambiguous: bool = False         # one of several alternatives (try/except imports)
+    cls_module: str | None = None   # module the receiver's class was imported from
+    guard: bool = False             # a modifier invocation (linked as `guarded_by`)
+    fallback: bool = False          # bare-name guess, dropped if a typed link is found
+    types: list | None = None       # Solidity `using for`: [receiver type, arg types...]
 
 
 @dataclass
@@ -47,6 +57,35 @@ class RawLink:
 
 
 @dataclass
+class RawRef:
+    """Indirect-call facts (function pointers, callbacks, dispatch tables).
+
+    kind = "register"  `src_key` stores a pointer to function `name`, in slot
+                       `field` of struct type `stype` when known
+                       (`.change = route4_change` inside `struct tcf_proto_ops
+                       cls_route4_ops = {...}`); field None = positional /
+                       address-taken with no slot name.
+    kind = "fnarg"     `src_key` passes `name` (a function or an ops-table
+                       variable) as an argument to call `recv(...)`.
+    kind = "dispatch"  `src_key` calls through slot `field` (`ops->change(...)`);
+                       `prev` is the member hop before it (`ops`), if any.
+    kind = "member"    struct `stype` has member `field` of pointer type `name`
+                       (lets the linker narrow `x->ops->change(` to the struct
+                       types an `ops` member can point to).
+    """
+    kind: str
+    src_key: str
+    name: str
+    field: str | None = None
+    stype: str | None = None
+    prev: str | None = None
+    recv: str | None = None
+    file: str = ""
+    line: int = 0
+    arity: int | None = None        # dispatch: argument count at the call site
+
+
+@dataclass
 class Extraction:
     nodes: list[NodeRec] = field(default_factory=list)
     edges: list[EdgeRec] = field(default_factory=list)
@@ -54,6 +93,7 @@ class Extraction:
     raw_calls: list[RawCall] = field(default_factory=list)
     raw_imports: list[RawImport] = field(default_factory=list)
     raw_links: list[RawLink] = field(default_factory=list)
+    raw_refs: list[RawRef] = field(default_factory=list)
 
 
 MAX_CHUNK_LINES = 80

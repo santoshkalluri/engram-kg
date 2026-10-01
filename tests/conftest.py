@@ -1,3 +1,4 @@
+import os
 import textwrap
 from pathlib import Path
 
@@ -5,6 +6,10 @@ import pytest
 
 from engram.pipeline import build
 from engram.store import Store
+
+# the build skips (and reports) a file whose extractor crashes; under test a
+# crash must FAIL instead, or extractor bugs hide behind the fallback
+os.environ["ENGRAM_STRICT"] = "1"
 
 
 @pytest.fixture

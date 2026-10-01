@@ -63,7 +63,8 @@ def test_python_self_and_inheritance():
     '''))
     inh = [c for c in ex.raw_calls if c.cls == "__inherits__"]
     assert len(inh) == 1 and inh[0].name == "Base"
-    self_calls = [c for c in ex.raw_calls if c.cls == "Child"]
+    # `self.` calls are marked: they may run an override in a subclass
+    self_calls = [c for c in ex.raw_calls if c.cls == "self:Child"]
     assert any(c.name == "b" for c in self_calls)
 
 

@@ -537,8 +537,19 @@ class Retriever:
         except Exception:
             pass
 
+    def _resolve(self, name: str):
+        """Exact key / exact name / qualified name first; full-text only as
+        a last resort (see engram/names.py)."""
+        from .names import resolve
+        return resolve(self.store, name, fuzzy=self._fuzzy_node)
+
     def _best_node(self, name: str) -> int | None:
-        """Single-node lookup with the same test/fixture demotion as query()."""
+        res = self._resolve(name)
+        return res.nid if res else None
+
+    def _fuzzy_node(self, name: str) -> int | None:
+        """Full-text single-node lookup with the same test/fixture demotion
+        as query(). Only reached when no exact or qualified match exists."""
         hits = self.store.search_nodes(_query_terms(name), limit=8)
         if not hits:
             return None
@@ -579,12 +590,15 @@ class Retriever:
         from pathlib import Path
         from .gitmine import symbol_log
 
-        nid = self._best_node(name)
-        if nid is None:
+        from .names import describe
+        res = self._resolve(name)
+        if res is None:
             return f"no node matching {name!r}"
+        nid = res.nid
         r = self.store.get_nodes([nid])[nid]
         rel, ls, le = r["file_path"], r["line_start"], r["line_end"]
         out = [f"WHY {r['key']}  ({rel}:{ls}-{le})"]
+        out.extend(describe(self.store, res, name))
         if r["meta"]:
             oc = json.loads(r["meta"]).get("observed_calls")
             if oc:
@@ -672,13 +686,16 @@ class Retriever:
         return "\n".join(lines)
 
     def explain(self, name: str) -> str:
-        nid = self._best_node(name)
-        if nid is None:
+        from .names import describe
+        res = self._resolve(name)
+        if res is None:
             return f"no node matching {name!r}"
+        nid = res.nid
         rows = self.store.get_nodes([nid])
         r = rows[nid]
         out = [f"NODE {r['key']}",
                f"  kind: {r['kind']}   file: {r['file_path']}:{r['line_start']}-{r['line_end']}"]
+        out.extend(describe(self.store, res, name))
         if r["signature"]:
             out.append(f"  signature: {r['signature']}")
         if r["meta"]:
@@ -706,16 +723,17 @@ class Retriever:
         return "\n".join(out)
 
     def path(self, a: str, b: str) -> str:
-        ha = self.store.search_nodes(_query_terms(a), limit=1)
-        hb = self.store.search_nodes(_query_terms(b), limit=1)
-        if not ha or not hb:
-            missing = a if not ha else b
+        from .names import describe
+        ra, rb = self._resolve(a), self._resolve(b)
+        if ra is None or rb is None:
+            missing = a if ra is None else b
             return f"no node matching {missing!r}"
-        p = self.graph.shortest_path(ha[0][0], hb[0][0])
+        notes = describe(self.store, ra, a) + describe(self.store, rb, b)
+        p = self.graph.shortest_path(ra.nid, rb.nid)
         if not p:
-            return f"no path between {a!r} and {b!r}"
+            return "\n".join([f"no path between {a!r} and {b!r}"] + notes)
         rows = self.store.get_nodes(p)
-        out = [f"path ({len(p) - 1} hops):"]
+        out = [f"path ({len(p) - 1} hops):"] + notes
         for i, nid in enumerate(p):
             r = rows.get(nid)
             label = r["key"] if r else str(nid)

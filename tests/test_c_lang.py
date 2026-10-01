@@ -85,8 +85,17 @@ def test_c_first_class_headers_macros_decls_and_pointer_dispatch(tmp_path):
         "WHERE e.src=? AND e.relation='calls' ORDER BY b.key",
         (run,),
     ).fetchall()
-    assert ("api.c::charge", "AMBIGUOUS") in [(r["key"], r["confidence"]) for r in rows]
+    # dispatch.c includes api.h, so the table entry `charge` resolves through the
+    # include to the prototype (exact), and decl_of carries it to the
+    # implementation — previously both were guessed as AMBIGUOUS
+    # `OPS[0](...)`: dispatch by table index — any entry may run, so the link
+    # is AMBIGUOUS even though the name resolves exactly through api.h
     assert ("api.h::charge", "AMBIGUOUS") in [(r["key"], r["confidence"]) for r in rows]
+    assert "api.c::charge" not in [r["key"] for r in rows]
+    row = store.conn.execute(
+        "SELECT relation FROM edges WHERE src=? AND dst=?",
+        (store.node_id("api.h::charge"), store.node_id("api.c::charge"))).fetchone()
+    assert row and row["relation"] == "decl_of"
     store.close()
 
 

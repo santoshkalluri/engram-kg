@@ -391,6 +391,18 @@ class Store:
         self.conn.execute("DELETE FROM chunks WHERE kind=?", (kind,))
         self.conn.commit()
 
+    def delete_nodes_by_kind(self, kind: str) -> None:
+        ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM nodes WHERE kind=?", (kind,))]
+        for i in range(0, len(ids), 500):
+            batch = ids[i:i + 500]
+            qm = ",".join("?" * len(batch))
+            self.conn.execute(f"DELETE FROM node_fts WHERE rowid IN ({qm})", batch)
+            self.conn.execute(f"DELETE FROM edges WHERE src IN ({qm}) OR dst IN ({qm})",
+                              batch + batch)
+            self.conn.execute(f"DELETE FROM nodes WHERE id IN ({qm})", batch)
+        self.conn.commit()
+
     def delete_edges_by_relation(self, relations: list[str]) -> None:
         q = ",".join("?" * len(relations))
         self.conn.execute(f"DELETE FROM edges WHERE relation IN ({q})", relations)

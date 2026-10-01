@@ -9,6 +9,7 @@ previously-dangling references.
 from __future__ import annotations
 
 import dataclasses
+import os
 import time
 from pathlib import Path
 
@@ -31,6 +32,7 @@ class BuildStats:
     files_unchanged: int = 0
     files_deleted: int = 0
     skipped_sensitive: int = 0
+    extract_errors: list = dataclasses.field(default_factory=list)
     nodes: int = 0
     edges: int = 0
     chunks: int = 0
@@ -58,6 +60,23 @@ def default_db_path(root: Path) -> Path:
     return root / ".engram" / "engram.db"
 
 
+def code_fingerprints() -> tuple[str, str]:
+    """(extractor, linker) fingerprints: hashes of the code that produced a
+    map. Optional backends count (installing tree-sitter changes extraction)."""
+    import hashlib
+    pkg = Path(__file__).parent
+    ex = hashlib.sha256()
+    for p in sorted([*pkg.glob("extractors/*.py"), pkg / "scan.py",
+                     pkg / "boundary.py", pkg / "cautions.py"]):
+        if p.is_file():
+            ex.update(p.name.encode())
+            ex.update(p.read_bytes())
+    ex.update(f"treesitter={int(bool(treesitter.AVAILABLE))}".encode())
+    ln = hashlib.sha256((pkg / "linker.py").read_bytes())
+    ln.update(ex.hexdigest().encode())
+    return ex.hexdigest()[:16], ln.hexdigest()[:16]
+
+
 def build(root: Path, db_path: Path | None = None,
           progress=None, use_git: bool = True) -> BuildStats:
     t0 = time.time()
@@ -69,6 +88,13 @@ def build(root: Path, db_path: Path | None = None,
     stats.files_total = len(res.files)
     stats.skipped_sensitive = res.skipped_sensitive
     old_manifest = store.manifest()
+    # a map built by older extractor / linker code must not keep old answers:
+    # re-extract everything when the extractor code changed, re-link when the
+    # linker changed (cold attack 2026-09-30: fixes never reached old maps)
+    ex_fp, link_fp = code_fingerprints()
+    if store.get_meta("extractor_fingerprint") != ex_fp:
+        old_manifest = {}
+    relink = store.get_meta("linker_fingerprint") != link_fp
     current = {f.rel for f in res.files}
 
     # purge deleted files first
@@ -85,7 +111,14 @@ def build(root: Path, db_path: Path | None = None,
             store.purge_file(f.rel)  # re-extract cleanly
         store.upsert_file(f.rel, f.lang, f.kind, digest, f.mtime, f.size)
         text = read_text(f.path)
-        ex = extract_file(f.path, f.rel, f.lang, f.kind, text)
+        try:
+            ex = extract_file(f.path, f.rel, f.lang, f.kind, text)
+        except Exception as exc:              # one bad file must never kill a build
+            if os.environ.get("ENGRAM_STRICT"):
+                raise                         # tests: an extractor crash must fail loudly
+            stats.extract_errors.append(f"{f.rel}: {type(exc).__name__}: {exc}"[:300])
+            from .extractors import generic
+            ex = generic.extract(f.rel, text, f.lang)
         if f.kind == "code":
             ex.chunks.extend(extract_cautions(f.rel, text, ex.nodes))
             bnodes, bedges = scan_boundary(f.rel, text, f.lang, ex.nodes)
@@ -98,12 +131,13 @@ def build(root: Path, db_path: Path | None = None,
         refs += [("call", dataclasses.asdict(c)) for c in ex.raw_calls]
         refs += [("import", dataclasses.asdict(m)) for m in ex.raw_imports]
         refs += [("link", dataclasses.asdict(l)) for l in ex.raw_links]
+        refs += [(r.kind, dataclasses.asdict(r)) for r in ex.raw_refs]
         store.replace_rawrefs(f.rel, refs)
         stats.files_extracted += 1
         if progress and (i + 1) % 50 == 0:
             progress(f"  extracted {i + 1}/{len(res.files)} files")
 
-    if stats.files_extracted or stats.files_deleted:
+    if stats.files_extracted or stats.files_deleted or relink:
         if progress:
             progress("  linking cross-file references...")
         stats.link_stats = Linker(store).resolve()
@@ -128,6 +162,10 @@ def build(root: Path, db_path: Path | None = None,
     for f in res.files:
         if f.lang == "python":
             fidelity[f.lang] = "ast"
+        elif f.lang in ("c", "solidity"):
+            fidelity[f.lang] = "dedicated"     # extractors/c_lang.py, solidity.py
+        elif f.lang == "cpp":
+            fidelity[f.lang] = "regex"         # C extractor + Class::method only
         elif f.kind != "code":
             fidelity[f.lang] = "structural"
         elif treesitter.AVAILABLE and f.lang in treesitter._LANGS:
@@ -138,8 +176,20 @@ def build(root: Path, db_path: Path | None = None,
     store.set_meta("fidelity", _json.dumps(fidelity))
     store.set_meta("scan_report", _json.dumps(
         {"skipped_sensitive": res.skipped_sensitive,
-         "skipped_large": res.skipped_large}))
+         "skipped_large": res.skipped_large,
+         "source": res.source,
+         "large_paths": res.large_paths[:50],
+         "submodules": res.submodules[:50],
+         "submodules_total": len(res.submodules),
+         "submodules_missing": res.submodules_missing[:50],
+         "unsupported": dict(sorted(res.unsupported.items(), key=lambda kv: -kv[1])[:15]),
+         "unsupported_total": sum(res.unsupported.values()),
+         "symlinks": res.symlinks,
+         "extract_errors": stats.extract_errors[:50],
+         "extract_errors_total": len(stats.extract_errors)}))
     store.set_meta("engram_version", __version__)
+    store.set_meta("extractor_fingerprint", ex_fp)
+    store.set_meta("linker_fingerprint", link_fp)
     store.set_meta("root", str(root))
     store.touch_build_stamp()
     stats.seconds = time.time() - t0

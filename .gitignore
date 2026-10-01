@@ -3,3 +3,5 @@ bench/swe/repos/
 .worktrees/
 __pycache__/
 *.egg-info/
+.venv*/
+build/

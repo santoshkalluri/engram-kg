@@ -107,8 +107,30 @@ def generate(store: Store) -> str:
         skips.append(f"{scan['skipped_sensitive']} sensitive files (by policy)")
     if scan.get("skipped_large"):
         skips.append(f"{scan['skipped_large']} oversized files")
+    if scan.get("unsupported_total"):
+        top = ", ".join(f"{k} x{v}" for k, v in list(scan.get("unsupported", {}).items())[:8])
+        skips.append(f"{scan['unsupported_total']} files with no extractor ({top})")
+    if scan.get("extract_errors_total"):
+        skips.append(f"{scan['extract_errors_total']} files whose extractor FAILED "
+                     f"(indexed as plain text only): "
+                     + "; ".join(scan.get("extract_errors", [])[:3]))
+    if scan.get("symlinks"):
+        skips.append(f"{scan['symlinks']} symlinks (not followed)")
+    if scan.get("submodules_missing"):
+        skips.append(f"{len(scan['submodules_missing'])} git submodules NOT checked out "
+                     f"({', '.join(scan['submodules_missing'][:6])}) — run "
+                     f"`git submodule update --init` to index them")
+    if scan.get("source"):
+        out.append(f"\nfile list source: {scan['source']}"
+                   + (" (git ls-files: tracked incl. submodules + untracked-not-ignored)"
+                      if scan["source"] == "git" else " (gitignore rules emulated)"))
+    if scan.get("submodules_total"):
+        out.append(f"vendored submodules indexed: {scan['submodules_total']} "
+                   f"({', '.join(scan.get('submodules', [])[:6])})")
     if skips:
-        out.append("\nnot indexed: " + ", ".join(skips))
+        out.append("not indexed: " + "; ".join(skips))
+        for p in scan.get("large_paths", [])[:10]:
+            out.append(f"  oversized: {p}")
 
     chunks = store.conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"]
     out.append("\nscale:")

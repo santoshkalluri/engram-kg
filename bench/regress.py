@@ -6,7 +6,7 @@ deterministic (no LLM calls) and runs in ~2 minutes:
 
   1. test suite green
   2. fresh build + traced observe run succeed; runtime layer yields
-     its known magnitudes (exercises edges, discovered dynamic edges)
+     its known magnitudes (witnessed pairs, exercises edges) and static recall of witnessed calls
   3. anchor guarantee: symbol-anchored queries pack the definition
   4. counterfactual poison gold: witnessed predictor F1 >= 0.95
      (verified 0.99; floor leaves noise room)
@@ -52,14 +52,21 @@ def main() -> int:
     p = subprocess.run([sys.executable, "-m", "engram", "observe", "--",
                         sys.executable, "-m", "pytest", "tests/", "-q"],
                        cwd=ROOT, capture_output=True, text=True, timeout=600)
-    m = re.search(r"discovered_dynamic=(\d+).*?exercises_edges=(\d+).*?traced_paths=(\d+)",
-                  p.stdout, re.S)
+    m = re.search(r"confirmed_static=(\d+).*?discovered_dynamic=(\d+).*?exercises_edges=(\d+)"
+                  r".*?pairs=(\d+).*?traced_paths=(\d+)", p.stdout, re.S)
     ok = p.returncode == 0 and m is not None
     if m:
-        disc, exe, tp = (int(m.group(i)) for i in (1, 2, 3))
-        ok = ok and disc >= 150 and exe >= 5000 and tp >= 6000
+        conf, disc, exe, pairs, tp = (int(m.group(i)) for i in (1, 2, 3, 4, 5))
+        # tracing works at known magnitudes (NOT "static missed >= N": that
+        # floor failed every time the static map got better — 2026-10-01)
+        ok = ok and pairs >= 800 and exe >= 5000 and tp >= 6000
         check("observe magnitudes", ok,
-              f"discovered={disc} (>=150) exercises={exe} (>=5000) paths={tp} (>=6000)")
+              f"witnessed pairs={pairs} (>=800) exercises={exe} (>=5000) paths={tp} (>=6000)")
+        # static recall against reality: calls witnessed at runtime that the
+        # static map already had (HEAD a492f59: 678/949 = 0.71; 2026-10-01: 0.88)
+        recall = conf / (conf + disc) if conf + disc else 0.0
+        check("static recall of witnessed calls >= 0.85", recall >= 0.85,
+              f"{conf}/{conf + disc} = {recall:.3f} (static missed {disc})")
     else:
         check("observe magnitudes", False, p.stdout[-200:])
 

@@ -8,30 +8,139 @@ pointer dispatch is surfaced as AMBIGUOUS by the linker instead of hidden.
 
 from __future__ import annotations
 
+import bisect
 import re
 
 from ..ids import node_key
 from ..store import EdgeRec, NodeRec
-from .base import Extraction, RawCall, RawImport, RawLink, make_chunks
+from .base import Extraction, RawCall, RawImport, RawLink, RawRef, make_chunks
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
-_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
-_MACRO_RE = re.compile(rf"^\s*#\s*define\s+({_IDENT})(\s*\([^)]*\))?", re.MULTILINE)
-_STRUCT_RE = re.compile(rf"^\s*(?:typedef\s+)?(struct|enum|union)\s+({_IDENT})\b", re.MULTILINE)
+# `^[ \t]*`, never `^\s*`: `\s` crosses newlines, and a big blanked comment
+# block then costs O(lines^2) (bpf.h: 38 s)
+_INCLUDE_RE = re.compile(r'^[ \t]*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
+_MACRO_RE = re.compile(rf"^[ \t]*#\s*define\s+({_IDENT})(\s*\([^)]*\))?", re.MULTILINE)
+_STRUCT_RE = re.compile(rf"^[ \t]*(?:typedef\s+)?(struct|enum|union|class)\s+({_IDENT})\b", re.MULTILINE)
+_CPP_METHOD_RE = re.compile(
+    rf"^[ \t]*(?:[\w<>,:*&~ \t]+?[\s*&])?((?:{_IDENT}::)+)(~?{_IDENT})\s*\(([^;{{}}]*)\)"
+    rf"\s*(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?(?:final\s*)?(?::[^{{;]*)?\{{",
+    re.MULTILINE)
 _FUNC_RE = re.compile(
-    rf"^\s*((?:(?:static|extern|inline|const|volatile|unsigned|signed|long|short)\s+)*"
-    rf"(?:struct\s+{_IDENT}\s+|enum\s+{_IDENT}\s+|union\s+{_IDENT}\s+|{_IDENT}[\w\s\*]*?))"
-    rf"\s+({_IDENT})\s*\(([^;{{}}]*)\)\s*([;{{])",
+    rf"^[ \t]*((?:(?:static|extern|inline|const|volatile|unsigned|signed|long|short)\s+)*"
+    rf"(?:(?:struct|enum|union)\s+{_IDENT}|{_IDENT})[\w\s\*]*?)"
+    rf"(?:\s*\*+\s*|\s+)({_IDENT})\s*\(([^;{{}}]*)\)\s*"
+    # trailing attributes: `) __malloc __alloc_size(1);` `) const noexcept {`
+    rf"(?:(?:__\w+|const|override|final|noexcept|throw)\s*(?:\([^;{{}}()]*\))?\s*)*"
+    rf"([;{{])",
     re.MULTILINE,
 )
+# attribute macros that take arguments sit between the return type and the
+# name (`static inline __alloc_size(1) void *kmalloc_noprof(...)`); they are
+# blanked (same length, positions kept) before definitions are matched
+_ATTR_RE = re.compile(
+    r"\b__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)"
+    r"|\b__declspec\s*\([^()]*\)"
+    r"|\b(?:__alloc_size|__realloc_size|__printf|__scanf|__section|__aligned|"
+    r"__malloc|__cleanup|__counted_by|__must_hold|__acquires|__releases|"
+    r"__diagnose_as|__assume_aligned|__nonnull|__format)\s*\((?:[^()]|\([^()]*\))*\)")
+_SYSCALL_RE = re.compile(rf"^[ \t]*(?:COMPAT_)?SYSCALL_DEFINE(\d)\s*\(\s*({_IDENT})", re.MULTILINE)
+# file-scope macros that make a function reachable from outside the file
+_ENTRY_MACROS = re.compile(
+    r"^(?:module_init|module_exit|\w*_initcall(?:_sync)?|__initcall|__exitcall|"
+    r"EXPORT_SYMBOL\w*|EXPORT_TRACEPOINT_SYMBOL\w*|__setup|early_param|"
+    r"late_initcall|core_param|module_param_call)$")
+_PP_RE = re.compile(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+_MACRO_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")   # DECLARE_WORK, BPF_CALL_2
+_STORAGE_WORDS = {"static", "extern", "inline", "const", "volatile", "register", "noinline",
+                  "notrace", "asmlinkage"}
+_LOCAL_DECL_RE = re.compile(
+    r"(?:^|[;{}])\s*(?:(?:const|static|volatile|struct|union|enum|unsigned|signed)\s+)*"
+    r"([A-Za-z_]\w*)\s*\**\s+\**\s*([A-Za-z_]\w*)\s*(?==|;|\[|,)", re.MULTILINE)
+_GEN_DEF_RE = re.compile(rf"^[ \t]*([A-Z][A-Z0-9_]*[A-Z0-9])\s*\(\s*({_IDENT})\s*[,)]", re.MULTILINE)
+_LOCAL_FP_RE = re.compile(rf"\(\s*\*\s*({_IDENT})\s*\)\s*\(")
+_NOT_A_TYPE = {"return", "else", "goto", "case", "do", "sizeof", "typedef"}
 _CALL_RE = re.compile(rf"\b({_IDENT})\s*\(")
-_PTR_CALL_RE = re.compile(rf"\b{_IDENT}\s*(?:\[[^\]]+\]|\->[A-Za-z_][A-Za-z0-9_]*)+\s*\(")
-_ADDR_IN_BRACES_RE = re.compile(rf"\{{[^{{}};]*\b({_IDENT})\b[^{{}};]*\}}")
-_ADDR_ASSIGN_RE = re.compile(rf"(?:&\s*({_IDENT})\b|=\s*({_IDENT})\s*;)")
+_SUBSCRIPT_CALL_RE = re.compile(rf"\b{_IDENT}\s*\[[^\]]+\]\s*\(")
+_INIT_RE = re.compile(r"=\s*\{")
+# `.field = [&]ident` followed by `,` or `}`: a designated initializer slot
+_DESIG_RE = re.compile(rf"\.\s*({_IDENT})\s*=\s*(&?)\s*({_IDENT})\s*(?=[,}}])")
+# positional element `{ a, &b, c }` (not a designator value: no preceding '=')
+_POSITIONAL_RE = re.compile(rf"[{{,]\s*(&?)\s*({_IDENT})\s*(?=[,}}])")
+# `x->field = [&]ident;` / `x.field = ident;`
+_MEMBER_ASSIGN_RE = re.compile(rf"(?:->|\.)\s*({_IDENT})\s*=\s*(&?)\s*({_IDENT})\s*;")
+# calls through a member: `ops->change(` `x.cb(` `(*ops->change)(`
+_MEMBER_CALL_RE = re.compile(rf"(?:->|\.)\s*({_IDENT})\s*\)?\s*\(")
+_PREV_HOP_RE = re.compile(rf"(?:->|\.)\s*({_IDENT})\s*$")
+# the whole receiver chain before `->field(`: `q->ops`, `tp`, `x.priv->ops`
+_CHAIN_RE = re.compile(rf"({_IDENT}(?:\s*(?:->|\.)\s*{_IDENT})*)\s*$")
+# `struct Qdisc *q` / `const struct tcf_proto_ops *ops` / `struct foo bar` (params + locals)
+_STRUCT_VAR_RE = re.compile(rf"\bstruct\s+({_IDENT})\s*\**\s*(?:const\s+)?({_IDENT})\s*(?=[,;=)\[])")
+# every call site with its argument list (one level of nested parens), as a
+# zero-width lookahead so calls nested inside other calls are scanned too
+_CALL_ARGS_RE = re.compile(rf"(?=\b({_IDENT})\s*\(((?:[^()]|\([^()]*\))*)\))")
+_ARG_IDENT_RE = re.compile(rf"(&?)\s*({_IDENT})")
+# pointer-member declarations inside struct bodies: `const struct foo_ops *ops;`
+_MEMBER_DECL_RE = re.compile(
+    rf"(?:const\s+)?(?:struct\s+|union\s+)?({_IDENT})\s*\*+\s*(?:const\s+)?({_IDENT})\s*;")
+_STRUCT_BODY_RE = re.compile(rf"\b(?:struct|union)\s+({_IDENT})\s*\{{")
+_PRIMITIVES = {
+    "void", "char", "int", "long", "short", "float", "double", "bool", "u8",
+    "u16", "u32", "u64", "s8", "s16", "s32", "s64", "size_t", "ssize_t",
+}
+_VALUE_NOISE = {"NULL", "true", "false", "THIS_MODULE", "nullptr"}
+_DECL_NOISE = {
+    "static", "const", "volatile", "extern", "struct", "union", "enum",
+    "register", "unsigned", "signed", "inline", "typedef",
+}
 _SKIP_CALLS = {
     "if", "for", "while", "switch", "return", "sizeof", "alignof", "case",
     "do", "else", "typedef", "struct", "enum", "union",
+    # keywords / compiler syntax that look like calls: `asm volatile(...)`,
+    # `typeof(x)`, `__attribute__((...))`, `_Static_assert(...)`
+    "asm", "__asm__", "__asm", "volatile", "__volatile__", "goto", "typeof",
+    "__typeof__", "__typeof", "__attribute__", "__attribute", "_Static_assert",
+    "static_assert", "_Alignof", "__alignof__", "_Generic", "__extension__",
+    "inline", "__inline", "__inline__",           # `asm inline(...)`
 }
+
+
+def _candidates(rx: re.Pattern, text: str, found: list):
+    """`rx.finditer`, except that a REJECTED match (nothing appended to
+    `found`) does not swallow its text: scanning resumes on its next line.
+    `asm inline(...)` on a macro line otherwise eats the `static int w(..)`
+    after it — the parameter group may run across lines up to the `{`."""
+    pos = 0
+    while True:
+        m = rx.search(text, pos)
+        if m is None:
+            return
+        n = len(found)
+        yield m
+        if len(found) > n:
+            pos = m.end()
+        else:
+            nl = text.find("\n", m.start())
+            pos = len(text) if nl < 0 else nl + 1
+
+
+def _doc_start(lines: list[str], line: int, limit: int = 60) -> int:
+    """First line of the comment block directly above `line` (1-based), or
+    `line` itself: `/** zpool_free() - ... */` documents the function below."""
+    above = line - 1
+    if above < 1:
+        return line
+    text = lines[above - 1].strip()
+    if text.endswith("*/"):                      # walk up to the line opening it
+        for j in range(above, max(0, line - limit) - 1, -1):
+            if j >= 1 and "/*" in lines[j - 1]:
+                return j
+        return line
+    if text.startswith("//"):
+        j = above
+        while j > 1 and line - j < limit and lines[j - 2].strip().startswith("//"):
+            j -= 1
+        return j
+    return line
 
 
 def _mask_comments_and_strings(text: str) -> str:
@@ -54,6 +163,13 @@ def _mask_comments_and_strings(text: str) -> str:
                 if out[j] != "\n":
                     out[j] = " "
             i += 2
+        elif ch == "'" and i > 0 and out[i - 1].isalnum() and nxt.isalnum() \
+                and _in_number(out, i):
+            i += 1                            # C++14 digit separator: 1'000
+        elif ch == "#" and _directive_text(out, i):
+            while i < n and out[i] != "\n":  # #warning / #error: free text, not code
+                out[i] = " "
+                i += 1
         elif ch in ("'", '"'):
             quote = ch
             out[i] = " "
@@ -61,6 +177,9 @@ def _mask_comments_and_strings(text: str) -> str:
             esc = False
             while i < n:
                 c = out[i]
+                if c == "\n" and not esc:
+                    break                     # literals never span a line: a stray
+                                              # `'` in `#if 0` prose ends here
                 if c != "\n":
                     out[i] = " "
                 if esc:
@@ -74,6 +193,23 @@ def _mask_comments_and_strings(text: str) -> str:
         else:
             i += 1
     return "".join(out)
+
+
+def _in_number(out: list[str], i: int) -> bool:
+    j = i - 1
+    while j >= 0 and (out[j].isalnum() or out[j] in "_'"):
+        j -= 1
+    return out[j + 1].isdigit()
+
+
+def _directive_text(out: list[str], i: int) -> bool:
+    j = i - 1
+    while j >= 0 and out[j] in " \t":
+        j -= 1
+    if j >= 0 and out[j] != "\n":
+        return False
+    word = "".join(out[i + 1:i + 12]).lstrip()
+    return word.startswith(("warning", "error"))
 
 
 def _line_starts(text: str) -> list[int]:
@@ -101,6 +237,103 @@ def _brace_end(masked: str, open_pos: int) -> int:
     return len(masked) - 1
 
 
+def _paren_end(masked: str, open_pos: int) -> int:
+    depth = 0
+    for i in range(open_pos, len(masked)):
+        if masked[i] == "(":
+            depth += 1
+        elif masked[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _balance_ifdefs(masked: str) -> str:
+    """Brace matching sees one configuration. When the branches of an
+    `#if/#else` group open or close a different number of braces (kernel:
+    `#ifdef X ... if (a) { #else if (0) { #endif`), every branch but one is
+    blanked so the function bodies around it are not swallowed; `#if 0`
+    keeps its #else. Groups whose branches each balance on their own (the
+    common case, incl. `#else static inline stub() {}`) are left alone.
+    Line structure and offsets are preserved."""
+    lines = masked.split("\n")
+    stack: list[list] = []                 # [cond, [branch start lines], start]
+    for i, ln in enumerate(lines):
+        m = _PP_RE.match(ln)
+        if not m:
+            continue
+        kw = m.group(1)
+        if kw in ("if", "ifdef", "ifndef"):
+            stack.append([m.group(2).strip(), [i]])
+        elif kw in ("elif", "else") and stack:
+            stack[-1][1].append(i)
+        elif kw == "endif" and stack:
+            cond, starts_ = stack.pop()
+            bounds = starts_ + [i]
+            branches = [(bounds[k] + 1, bounds[k + 1]) for k in range(len(bounds) - 1)]
+            deltas = [sum(l.count("{") - l.count("}") for l in lines[a:b])
+                      for a, b in branches]
+            # `#if 0` / `#if 1` are decided in the source: the dead branch(es)
+            # are blanked (dead code has no callers). `#if 0 / #elif X / #else`
+            # keeps every live alternative. Among live alternatives only one is
+            # ever compiled: if any leaves braces open/closed, counting more
+            # than one corrupts every body after it, so only the first is kept.
+            if cond == "0":
+                dead = {0}
+            elif cond == "1":
+                dead = set(range(1, len(branches)))
+            else:
+                dead = set()
+            live = [k for k in range(len(branches)) if k not in dead]
+            if len(live) > 1 and any(deltas[k] for k in live):
+                dead |= set(live[1:])
+            for k in dead:
+                a, b = branches[k]
+                for j in range(a, b):
+                    lines[j] = " " * len(lines[j])
+    return "\n".join(lines)
+
+
+def _macro_body(masked: str, pos: int) -> str:
+    """Replacement text of a #define: up to the end of line, following `\\`
+    continuations."""
+    out = []
+    while True:
+        nl = masked.find("\n", pos)
+        seg = masked[pos:] if nl < 0 else masked[pos:nl]
+        out.append(seg)
+        if nl < 0 or not seg.rstrip().endswith("\\"):
+            return "\n".join(out)
+        pos = nl + 1
+
+
+def _param_names(params: str) -> set[str]:
+    """Parameter names: the last identifier of each top-level parameter, or
+    the `(*name)` of a function-pointer parameter."""
+    out: set[str] = set()
+    depth, cur = 0, []
+    for ch in params + ",":
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            seg = "".join(cur)
+            cur = []
+            fp = re.search(rf"\(\s*\*\s*({_IDENT})", seg)
+            if fp:
+                out.add(fp.group(1))
+                continue
+            ids = [t for t in re.findall(_IDENT, re.sub(r"\[[^\]]*\]", "", seg))
+                   if t not in _DECL_NOISE and t != "void"]
+            if len(ids) >= 2:
+                out.add(ids[-1])
+            continue
+        cur.append(ch)
+    return out
+
+
 def _arity(params: str) -> int:
     p = params.strip()
     if not p or p == "void":
@@ -108,17 +341,26 @@ def _arity(params: str) -> int:
     return len([x for x in p.split(",") if x.strip()])
 
 
-def _address_taken(masked: str) -> set[str]:
-    out: set[str] = set()
-    for m in _ADDR_IN_BRACES_RE.finditer(masked):
-        name = m.group(1)
-        if name not in _SKIP_CALLS:
-            out.add(name)
-    for m in _ADDR_ASSIGN_RE.finditer(masked):
-        name = next((g for g in m.groups() if g), None)
-        if name and name not in _SKIP_CALLS:
-            out.add(name)
-    return out
+def _declarator(decl: str) -> tuple[str | None, str | None, bool]:
+    """`static struct tcf_proto_ops cls_route4_ops __read_mostly` ->
+    ("tcf_proto_ops", "cls_route4_ops", False). Kernel-style `__attr`
+    tokens are skipped; a `[` marks an array of structs."""
+    is_array = "[" in decl
+    fp = re.search(rf"\(\s*\*\s*({_IDENT})", decl)
+    if fp:                                    # `int (*handlers[])(int)`: a pointer table
+        return None, fp.group(1), is_array
+    d = re.sub(r"\[[^\]]*\]", " ", decl)
+    d = re.sub(r"\b__\w+\s*\([^)]*\)", " ", d)          # __aligned(8), __section(x)
+    m = re.search(rf"\b(?:struct|union)\s+({_IDENT})", d)
+    idents = [t for t in re.findall(_IDENT, d)
+              if t not in _DECL_NOISE and not t.startswith("__")]
+    if not idents:
+        return None, None, is_array
+    var = idents[-1]
+    stype = m.group(1) if m else (idents[-2] if len(idents) >= 2 else None)
+    if stype == var:
+        stype = None
+    return stype, var, is_array
 
 
 def extract(rel: str, text: str, lang: str = "c") -> Extraction:
@@ -129,7 +371,7 @@ def extract(rel: str, text: str, lang: str = "c") -> Extraction:
                             rel, 1, len(lines)))
     ex.chunks.extend(make_chunks(file_key, rel, lines, 1, len(lines)))
 
-    masked = _mask_comments_and_strings(text)
+    masked = _balance_ifdefs(_mask_comments_and_strings(text))
     starts = _line_starts(text)
     seen: set[str] = {file_key}
 
@@ -148,6 +390,15 @@ def extract(rel: str, text: str, lang: str = "c") -> Extraction:
                                 {"macro": macro_kind}))
         ex.edges.append(EdgeRec(file_key, key, "contains", "EXTRACTED",
                                 1.0, 1.0, rel, line))
+        # what the expansion calls: `#define kmalloc(...) alloc_hooks(kmalloc_noprof(...))`
+        params = set(re.findall(_IDENT, m.group(2) or ""))
+        repl = _macro_body(masked, m.end())
+        for cm in _CALL_RE.finditer(repl):
+            callee = cm.group(1)
+            if (callee in params or callee == name or callee in _SKIP_CALLS
+                    or callee == "__VA_ARGS__" or repl[:cm.start()].rstrip().endswith(("->", "."))):
+                continue
+            ex.raw_calls.append(RawCall(key, callee, file=rel, line=line, expands=True))
 
     for m in _STRUCT_RE.finditer(masked):
         name = m.group(2)
@@ -162,51 +413,338 @@ def extract(rel: str, text: str, lang: str = "c") -> Extraction:
         ex.edges.append(EdgeRec(file_key, key, "contains", "EXTRACTED",
                                 1.0, 1.0, rel, line))
 
-    address_taken = _address_taken(masked)
-    function_spans: list[tuple[int, int]] = []
-    for m in _FUNC_RE.finditer(masked):
-        if any(lo < m.start() < hi for lo, hi in function_spans):
+    # -- functions: collect every definition/declaration first, then key them
+    # so the DEFINITION owns the plain key (a forward declaration
+    # `static void f(int);` above the body must not capture local calls)
+    found: list[dict] = []
+    covered: list[tuple[int, int]] = []
+    decl_view = _ATTR_RE.sub(lambda a: " " * len(a.group(0)), masked)
+    for m in _candidates(_FUNC_RE, decl_view, found):
+        if any(lo < m.start() < hi for lo, hi in covered):
             continue
-        if "(*" in m.group(0) or m.group(2) in _SKIP_CALLS:
+        # `(*` before the name = a function-pointer variable, not a function;
+        # `(*` inside the parameters is just a callback parameter
+        if "(*" in decl_view[m.start():m.start(2)] or m.group(2) in _SKIP_CALLS:
             continue
-        name = m.group(2)
-        line = _line_for(starts, m.start())
+        if m.group(1).split()[0] in _NOT_A_TYPE:
+            continue
         is_definition = m.group(4) == "{"
+        fname = m.group(2)
+        # `(*` right after the name's paren: a function-POINTER declarator
+        # (`unsigned char (*read)(...)`), unless it is a body-carrying function
+        # that returns a function pointer (`void (*pick(int x))(int) { }`)
+        fp_decl = re.match(rf"\s*\*\s*({_IDENT})\s*(\()?", m.group(3))
+        if fp_decl:
+            if not (is_definition and fp_decl.group(2)):
+                continue
+            fname = fp_decl.group(1)
+        type_words = [w for w in m.group(1).split()
+                      if w not in _STORAGE_WORDS and not w.startswith("__")]
+        if _MACRO_NAME_RE.fullmatch(fname) and not type_words:
+            # `static DECLARE_WORK(w, fn);` / `LIST_HEAD(x);` are macro
+            # invocations, not prototypes. `BPF_CALL_2(name, ...) { }` with a
+            # body GENERATES a function: index it under its first argument.
+            if not is_definition or fname.startswith(("SYSCALL_DEFINE", "COMPAT_SYSCALL_DEFINE")):
+                continue
+            first = re.match(rf"\s*({_IDENT})\s*(?:,|$)", m.group(3))
+            if not first:
+                continue
+            end_pos = _brace_end(masked, m.end() - 1)
+            covered.append((m.start(), end_pos))
+            found.append({"name": first.group(1), "start": m.start(), "body": m.end(),
+                          "end": end_pos, "definition": True, "arity": -1,
+                          "rtype": fname, "static": False, "params": "",
+                          "generated_by": fname})
+            continue
         end_pos = _brace_end(masked, m.end() - 1) if is_definition else m.end()
-        end_line = _line_for(starts, end_pos)
-        key = node_key(rel, name)
-        if key in seen:
-            key = node_key(rel, f"{name}@{line}")
+        if is_definition:
+            covered.append((m.start(), end_pos))
+        found.append({"name": fname, "start": m.start(), "body": m.end(),
+                      "end": end_pos, "definition": is_definition,
+                      "arity": _arity(m.group(3)),
+                      "rtype": " ".join(m.group(1).split()),
+                      "static": bool(re.search(r"\bstatic\b", m.group(1))),
+                      # `__weak` default: an architecture may override it at link time
+                      "weak": bool(re.search(r"\b__weak\b|\bweak\b\s*\)\)",
+                                             masked[m.start():m.start(2)])),
+                      "params": m.group(3)})
+    # `BPF_CALL_2(bpf_map_lookup_elem, ...) { }` at line start, no return type:
+    # a macro that GENERATES a function named by its first argument
+    for m in _GEN_DEF_RE.finditer(masked):
+        if m.group(1).startswith(("SYSCALL_DEFINE", "COMPAT_SYSCALL_DEFINE")):
+            continue
+        if any(lo < m.start() < hi for lo, hi in covered):
+            continue
+        close = _paren_end(masked, masked.index("(", m.start()))
+        brace = masked.find("{", close) if close > 0 else -1
+        if brace < 0 or masked[close + 1:brace].strip():
+            continue
+        end_pos = _brace_end(masked, brace)
+        covered.append((m.start(), end_pos))
+        found.append({"name": m.group(2), "start": m.start(), "body": brace + 1,
+                      "end": end_pos, "definition": True, "arity": -1,
+                      "rtype": m.group(1), "static": False, "params": "",
+                      "generated_by": m.group(1)})
+    # SYSCALL_DEFINEn(name, ...) { ... }: the kernel's user-facing entry points
+    for m in _SYSCALL_RE.finditer(masked):
+        if any(lo < m.start() < hi for lo, hi in covered):
+            continue
+        close = _paren_end(masked, masked.index("(", m.start()))
+        brace = masked.find("{", close)
+        if close < 0 or brace < 0 or masked[close + 1:brace].strip():
+            continue
+        end_pos = _brace_end(masked, brace)
+        covered.append((m.start(), end_pos))
+        found.append({"name": f"sys_{m.group(2)}", "start": m.start(), "body": brace + 1,
+                      "end": end_pos, "definition": True, "arity": int(m.group(1)),
+                      "rtype": "long", "static": False, "params": "",
+                      "entrypoint": f"syscall {m.group(2)}"})
+    if lang == "cpp":
+        # C++: out-of-class definitions `int Engine::step(int n) const { }`
+        for m in _CPP_METHOD_RE.finditer(decl_view):
+            if any(lo < m.start() < hi for lo, hi in covered):
+                continue
+            brace = m.end() - 1
+            end_pos = _brace_end(masked, brace)
+            covered.append((m.start(), end_pos))
+            owner = m.group(1).rstrip(":").split("::")[-1]
+            found.append({"name": m.group(2), "qual": f"{owner}.{m.group(2)}",
+                          "start": m.start(), "body": brace + 1, "end": end_pos,
+                          "definition": True, "arity": _arity(m.group(3)), "rtype": "",
+                          "static": False, "params": m.group(3)})
+    found.sort(key=lambda f: f["start"])
+    plain_taken: set[str] = set()
+    for f in sorted(found, key=lambda f: (not f["definition"], f["start"])):
+        k = node_key(rel, f.get("qual") or f["name"])
+        if k in seen or k in plain_taken:
+            k = node_key(rel, f"{f.get('qual') or f['name']}@{_line_for(starts, f['start'])}")
+        plain_taken.add(k)
+        f["key"] = k
+    function_spans: list[tuple[int, int, str]] = []
+    local_funcs: set[str] = set()
+    func_nodes: dict[str, NodeRec] = {}
+    for f in found:
+        key, name = f["key"], f["name"]
         seen.add(key)
+        line = _line_for(starts, f["start"])
+        end_line = _line_for(starts, f["end"])
+        local_funcs.add(name)
         meta = {
             "language": lang,
-            "arity": _arity(m.group(3)),
-            "definition": is_definition,
-            "declaration": not is_definition,
-            "return_type": " ".join(m.group(1).split()),
+            "arity": f["arity"],
+            "definition": f["definition"],
+            "declaration": not f["definition"],
+            "return_type": f["rtype"],
         }
-        ex.nodes.append(NodeRec(key, name, "function", rel, line, end_line,
-                                lines[line - 1].strip()[:180], None, meta))
+        if f["static"]:
+            meta["static"] = True
+        if f.get("weak"):
+            meta["weak"] = True
+        if f.get("entrypoint"):
+            meta["entrypoint"] = f["entrypoint"]
+        if f.get("generated_by"):
+            meta["generated_by"] = f["generated_by"]
+        node = NodeRec(key, name, "function", rel, line, end_line,
+                       lines[line - 1].strip()[:180], None, meta)
+        func_nodes.setdefault(name, node)
+        if f["definition"]:
+            func_nodes[name] = node
+        ex.nodes.append(node)
         ex.edges.append(EdgeRec(file_key, key, "contains", "EXTRACTED",
                                 1.0, 1.0, rel, line))
-        ex.chunks.extend(make_chunks(key, rel, lines, line, end_line))
-        if is_definition:
-            function_spans.append((m.start(), end_pos))
-            body = masked[m.end():end_pos]
+        # the kernel-doc / comment block right above belongs to the function
+        ex.chunks.extend(make_chunks(key, rel, lines, _doc_start(lines, line), end_line))
+        if f["definition"]:
+            function_spans.append((f["start"], f["end"], key))
+            body = masked[f["body"]:f["end"]]
             seen_calls: set[str] = set()
+            # names that hold function pointers here: parameters (any callable
+            # parameter, e.g. `void (*complete)(struct request *)`) and local
+            # `int (*fp)(int)` variables — calling them is an indirect call
+            local_ptrs = (_param_names(f.get("params", "")) | set(_LOCAL_FP_RE.findall(body))
+                          | {lm.group(2) for lm in _LOCAL_DECL_RE.finditer(body)
+                             if lm.group(1) not in _NOT_A_TYPE and lm.group(1) not in _SKIP_CALLS})
             for cm in _CALL_RE.finditer(body):
                 callee = cm.group(1)
+                before = body[max(0, cm.start() - 3):cm.start()].rstrip()
+                if before.endswith(("->", ".")):
+                    continue                  # `ops->complete(`: a member call (dispatch)
+                if callee in local_ptrs:
+                    continue
                 if callee not in _SKIP_CALLS and callee != name and callee not in seen_calls:
                     seen_calls.add(callee)
                     ex.raw_calls.append(RawCall(key, callee, file=rel,
-                                                line=_line_for(starts, m.end() + cm.start())))
-            if _PTR_CALL_RE.search(body):
-                for candidate in sorted(address_taken):
-                    ex.raw_calls.append(RawCall(key, candidate, file=rel, line=line))
+                                                line=_line_for(starts, f["body"] + cm.start())))
+    function_spans.sort()
 
-    # Address-taken facts are useful even when no indirect call happens in this
-    # file: they let queries explain dispatch tables and callback registries.
-    for name in sorted(address_taken):
-        ex.raw_links.append(RawLink(file_key, name, "symbol", rel, 1))
+    span_starts = [lo for lo, _hi, _k in function_spans]
+
+    def enclosing(pos: int) -> str | None:
+        i = bisect.bisect_right(span_starts, pos) - 1
+        if i >= 0 and function_spans[i][0] <= pos <= function_spans[i][1]:
+            return function_spans[i][2]
+        return None
+
+    # -- struct pointer members: `struct tcf_proto { const struct tcf_proto_ops *ops; }`
+    for m in _STRUCT_BODY_RE.finditer(masked):
+        open_pos = m.end() - 1
+        body = masked[open_pos + 1:_brace_end(masked, open_pos)]
+        for dm in _MEMBER_DECL_RE.finditer(body):
+            typ, member = dm.group(1), dm.group(2)
+            if typ in _DECL_NOISE or typ in _PRIMITIVES:
+                continue
+            ex.raw_refs.append(RawRef("member", file_key, typ, field=member,
+                                      stype=m.group(1), file=rel,
+                                      line=_line_for(starts, open_pos + 1 + dm.start())))
+
+    # -- initializers: designated slots `.change = route4_change` and
+    # file-scope positional tables `{ charge, &other }`
+    table_entries: set[str] = set()
+    var_names: set[str] = set()
+    init_spans: list[tuple[int, int]] = []
+    for im in _INIT_RE.finditer(masked):
+        eq, brace = im.start(), im.end() - 1
+        if any(lo < eq < hi for lo, hi in init_spans):
+            continue                          # nested `= {` inside an outer initializer
+        if eq > 0 and masked[eq - 1] in "=!<>":
+            continue
+        end = _brace_end(masked, brace)
+        init_spans.append((brace, end))
+        cut = max(masked.rfind(";", 0, eq), masked.rfind("}", 0, eq),
+                  masked.rfind("{", 0, eq), eq - 400)
+        stype, var, is_array = _declarator(masked[cut + 1:eq])
+        holder_fn = enclosing(eq)
+        span = masked[brace:end + 1]
+        regs: list[tuple[str | None, str, bool, str | None, int]] = []
+        for dm in _DESIG_RE.finditer(span):
+            depth = span.count("{", 0, dm.start()) - span.count("}", 0, dm.start())
+            top = depth == 1 or (is_array and depth == 2)
+            regs.append((dm.group(1), dm.group(3), dm.group(2) == "&",
+                         stype if top else None, brace + dm.start()))
+        for pm in _POSITIONAL_RE.finditer(span):
+            ident, amp = pm.group(2), pm.group(1) == "&"
+            if holder_fn is None or amp or ident in local_funcs:
+                regs.append((None, ident, amp, None, brace + pm.start()))
+        regs = [r for r in regs if r[1] not in _VALUE_NOISE and r[1] not in _SKIP_CALLS]
+        if not regs:
+            continue
+        holder = holder_fn or file_key
+        if holder_fn is None and var:
+            vkey = node_key(rel, var)
+            line, end_line = _line_for(starts, eq), _line_for(starts, end)
+            if vkey not in seen:
+                seen.add(vkey)
+                ex.nodes.append(NodeRec(vkey, var, "variable", rel, line, end_line,
+                                        lines[line - 1].strip()[:180], None,
+                                        {"struct": stype} if stype else None))
+                ex.edges.append(EdgeRec(file_key, vkey, "contains", "EXTRACTED",
+                                        1.0, 1.0, rel, line))
+                ex.chunks.extend(make_chunks(vkey, rel, lines, line, end_line))
+            var_names.add(var)
+            holder = vkey
+        for field_name, ident, _amp, st, pos in regs:
+            if field_name is None:
+                table_entries.add(ident)
+            ex.raw_refs.append(RawRef("register", holder, ident, field=field_name,
+                                      stype=st, file=rel, line=_line_for(starts, pos)))
+
+    # -- inside function bodies: member assignments, member-call dispatch,
+    # callbacks handed to other calls, subscript dispatch over local tables
+    interesting = local_funcs | var_names
+    occ_re = (re.compile(r"\b(" + "|".join(sorted(map(re.escape, interesting),
+                                                    key=len, reverse=True))
+                         + r")\b(?!\s*\()") if interesting else None)
+    for lo, hi, key in function_spans:
+        body_start = masked.find("{", lo, hi + 1)
+        if body_start < 0:
+            continue
+        body = masked[body_start:hi]
+        for am in _MEMBER_ASSIGN_RE.finditer(body):
+            field_name, amp, ident = am.group(1), am.group(2) == "&", am.group(3)
+            if (amp or ident in local_funcs) and ident not in _VALUE_NOISE:
+                ex.raw_refs.append(RawRef("register", key, ident, field=field_name,
+                                          file=rel,
+                                          line=_line_for(starts, body_start + am.start())))
+        var_struct = {vm.group(2): vm.group(1)
+                      for vm in _STRUCT_VAR_RE.finditer(masked[lo:hi + 1])}
+        for cm in _MEMBER_CALL_RE.finditer(body):
+            before = body[max(0, cm.start() - 160):cm.start()]
+            pm = _PREV_HOP_RE.search(before)
+            # `q->ops->change(` with `struct Qdisc *q` declared here: the
+            # linker walks Qdisc.ops -> Qdisc_ops and calls exactly that slot
+            base_type, hops = None, None
+            ch = _CHAIN_RE.search(before)
+            if ch and (ch.start() == 0 or before[ch.start() - 1] not in ")]>.") \
+                    and ch.group(1).split("->")[0].split(".")[0].strip() in var_struct:
+                parts = [x.strip() for x in re.split(r"->|\.", ch.group(1))]
+                base_type, hops = var_struct[parts[0]], ".".join(parts[1:])
+            ex.raw_refs.append(RawRef("dispatch", key, cm.group(1), field=cm.group(1),
+                                      prev=pm.group(1) if pm else None, file=rel,
+                                      stype=base_type, recv=hops,
+                                      line=_line_for(starts, body_start + cm.start())))
+        if occ_re is not None:
+            for om in occ_re.finditer(body):
+                ident = om.group(1)
+                b = om.start() - 1
+                while b >= 0 and body[b] in " \t\n":
+                    b -= 1
+                if b >= 0 and body[b] == "&":
+                    b -= 1
+                    while b >= 0 and body[b] in " \t\n":
+                        b -= 1
+                a = om.end()
+                while a < len(body) and body[a] in " \t\n":
+                    a += 1
+                if b < 0 or body[b] not in "(," or a >= len(body) or body[a] not in ",)":
+                    continue
+                recv = _receiver(body, b)
+                if recv and recv not in _SKIP_CALLS:
+                    ex.raw_refs.append(RawRef("fnarg", key, ident, recv=recv, file=rel,
+                                              line=_line_for(starts, body_start + om.start())))
+        if table_entries and _SUBSCRIPT_CALL_RE.search(body):
+            for candidate in sorted(table_entries):
+                ex.raw_calls.append(RawCall(key, candidate, file=rel,
+                                            line=_line_for(starts, lo), via_table=True))
+
+    # -- file scope: `module_init(foo_init);` `EXPORT_SYMBOL(f);`
+    # `DEVICE_ATTR(x, 0644, show, store);` make functions reachable
+    for cm in _CALL_ARGS_RE.finditer(masked):
+        pos = cm.start()
+        macro = cm.group(1)
+        if enclosing(pos) is not None or any(lo < pos < hi for lo, hi in init_spans):
+            continue
+        if macro in local_funcs or macro in _SKIP_CALLS:
+            continue                          # a declaration, not an invocation
+        for arg in cm.group(2).split(","):
+            am = re.fullmatch(rf"\s*&?\s*({_IDENT})\s*", arg)
+            if not am or am.group(1) not in local_funcs:
+                continue
+            fn = am.group(1)
+            ex.raw_refs.append(RawRef("register", file_key, fn, file=rel,
+                                      line=_line_for(starts, pos)))
+            if _ENTRY_MACROS.match(macro) and fn in func_nodes:
+                node = func_nodes[fn]
+                node.meta = dict(node.meta or {}, entrypoint=macro)
 
     return ex
+
+
+def _receiver(body: str, pos: int) -> str | None:
+    """Name of the call whose argument list contains `body[pos]`: walk back to
+    the unmatched '(' (bounded) and take the identifier before it."""
+    depth = 0
+    i = pos
+    floor = max(0, pos - 600)
+    while i >= floor:
+        ch = body[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                m = re.search(rf"({_IDENT})\s*$", body[max(0, i - 80):i])
+                return m.group(1) if m else None
+            depth -= 1
+        elif ch in ";{}":
+            return None
+        i -= 1
+    return None

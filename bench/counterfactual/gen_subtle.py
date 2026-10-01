@@ -55,14 +55,11 @@ def mutate_fn(fn: ast.FunctionDef, op: str) -> bool:
 
 
 def failing_tests(root: Path) -> list[str] | None:
-    try:
-        p = subprocess.run(
-            [sys.executable, "-m", "pytest", "tests/", "-q", "--tb=no",
-             "-p", "no:cacheprovider"],
-            cwd=root, capture_output=True, text=True, timeout=300)
-    except subprocess.TimeoutExpired:
-        return None
-    return sorted(set(FAIL_RE.findall(p.stdout)))
+    # one implementation for both generators (FORCE_COLOR-proof; see
+    # gen_mutations.failing_tests)
+    sys.path.insert(0, str(Path(__file__).parent))
+    from gen_mutations import failing_tests as _ft
+    return _ft(root)
 
 
 def main() -> int:
