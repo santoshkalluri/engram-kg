@@ -69,6 +69,10 @@ def kern(tmp_path):
     ("timeout 30 nice -n 5 rg foo_bar src", [("foo_bar", "src")]),
     ("env LC_ALL=C grep -n baz_qux lib/", [("baz_qux", "lib/")]),
     ("find . -name '*.c' | xargs grep -n qux_one", [("qux_one", None)]),
+    ("codex exec 'x' 2>&1 | grep -iE 'hook|fail'", []),          # filtering output
+    ("dmesg | grep -i oops_handler", []),
+    ("cat net/a.c | grep route4_change", [("route4_change", None)]),   # still code
+    ("git log --oneline | grep fix_this", []),
 ])
 def test_parses_claude_bash_searches(cmd, expected):
     got = hook.searches({"tool_name": "Bash", "tool_input": {"command": cmd}})
@@ -169,3 +173,21 @@ def test_prompt_hint_once_per_session(kern, tmp_path, monkeypatch):
     assert _run("user-prompt-submit", p, monkeypatch) == {}
     assert _run("user-prompt-submit", {"session_id": "s8", "cwd": str(tmp_path)},
                 monkeypatch) == {}
+
+
+def test_mcp_server_starts_anywhere_and_finds_the_map_per_call(kern, tmp_path, monkeypatch):
+    from engram.mcp import McpServer
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.chdir(plain)
+    srv = McpServer()                                   # no map here: must still start
+    init = srv.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert init["result"]["serverInfo"]["name"] == "engram"
+    call = lambda args: srv.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                    "params": {"name": "engram_impact", "arguments": args}})
+    out = call({"name": "route4_change"})["result"]["content"][0]["text"]
+    assert out.startswith("no engram map covers")
+    out = call({"name": "route4_change", "path": str(kern / "net" / "sched")})
+    assert "tc_new_tfilter" in out["result"]["content"][0]["text"]
+    monkeypatch.chdir(kern)
+    assert "tc_new_tfilter" in call({"name": "route4_change"})["result"]["content"][0]["text"]

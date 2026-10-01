@@ -171,6 +171,13 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             return 0
 
+    if args.cmd == "serve":
+        # an MCP server registered for every session starts in any folder:
+        # the map is found per call (see mcp.McpServer), never required here
+        from .mcp import serve
+        serve(Path(args.db) if getattr(args, "db", None) else None)
+        return 0
+
     store = _open_store(args)
     out_dir = store.db_path.parent
 
@@ -278,11 +285,6 @@ def main(argv: list[str] | None = None) -> int:
         {"json": ex.to_json, "graphml": ex.to_graphml,
          "cypher": ex.to_cypher, "dot": ex.to_dot}[args.format](store, out)
         print(f"wrote {out}")
-    elif args.cmd == "serve":
-        from .mcp import serve
-        db_path = store.db_path
-        store.close()
-        serve(db_path)
     elif args.cmd == "stats":
         print(f"db: {store.db_path}")
         print(f"root: {store.get_meta('root')}")

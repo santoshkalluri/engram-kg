@@ -17,6 +17,10 @@ from . import __version__
 from .retrieve import Retriever
 from .store import Store
 
+_PATH_PROP = {"type": "string",
+              "description": "a file or folder inside the repo to use (default: the "
+                             "server's working directory); the nearest .engram map is used"}
+
 _TOOLS = [
     {
         "name": "engram_query",
@@ -26,6 +30,7 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "path": _PATH_PROP,
                 "question": {"type": "string"},
                 "budget": {"type": "integer", "description": "token budget (default 2500)"},
             },
@@ -38,7 +43,7 @@ _TOOLS = [
                        "location, signature, community, and all its edges.",
         "inputSchema": {
             "type": "object",
-            "properties": {"name": {"type": "string"}},
+            "properties": {"name": {"type": "string"}, "path": _PATH_PROP},
             "required": ["name"],
         },
     },
@@ -50,7 +55,7 @@ _TOOLS = [
                        "and 'what will I break'.",
         "inputSchema": {
             "type": "object",
-            "properties": {"name": {"type": "string"}},
+            "properties": {"name": {"type": "string"}, "path": _PATH_PROP},
             "required": ["name"],
         },
     },
@@ -64,6 +69,7 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "path": _PATH_PROP,
                 "name": {"type": "string"},
                 "depth": {"type": "integer",
                           "description": "closure depth (default 3)"},
@@ -76,14 +82,14 @@ _TOOLS = [
         "description": "Weighted shortest path between two named entities.",
         "inputSchema": {
             "type": "object",
-            "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "path": _PATH_PROP},
             "required": ["a", "b"],
         },
     },
     {
         "name": "engram_overview",
         "description": "Global view: PageRank-central nodes and community map.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
     },
     {
         "name": "engram_note",
@@ -94,6 +100,7 @@ _TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "path": _PATH_PROP,
                 "text": {"type": "string"},
                 "about": {"type": "string", "description": "symbol/file it concerns"},
                 "correction": {"type": "boolean"},
@@ -106,17 +113,50 @@ _TOOLS = [
         "description": "Distilled experience from past sessions: corrections, "
                        "notes, preferred entry points, known dead ends. "
                        "Call at session start.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
     },
 ]
 
 
+def _nearest_map(start: Path) -> Path | None:
+    cur = start.resolve()
+    for p in (cur, *cur.parents):
+        cand = p / ".engram" / "engram.db"
+        if cand.is_file():
+            return cand
+    return None
+
+
 class McpServer:
-    def __init__(self, db_path: Path):
-        self.retriever = Retriever(Store(db_path))
+    """One server for every session: the map is found per call (from the
+    tool's optional `path`, else the server's working directory), so the
+    server starts anywhere and never fails just because a folder has no map."""
+
+    def __init__(self, db_path: Path | None = None):
+        self.fixed = Path(db_path) if db_path else None
+        self._open: dict[Path, Retriever] = {}
+
+    def _retriever(self, args: dict) -> Retriever | None:
+        db = self.fixed
+        if db is None:
+            where = Path(args.get("path") or ".")
+            if not where.is_absolute():
+                where = Path.cwd() / where
+            db = _nearest_map(where if where.is_dir() else where.parent)
+        if db is None or not db.is_file():
+            return None
+        if db not in self._open:
+            self._open[db] = Retriever(Store(db))
+        return self._open[db]
 
     def _call_tool(self, name: str, args: dict) -> str:
-        r = self.retriever
+        if name not in {t["name"] for t in _TOOLS}:
+            raise ValueError(f"unknown tool {name!r}")
+        r = self._retriever(args)
+        if r is None:
+            where = args.get("path") or str(Path.cwd())
+            return (f"no engram map covers {where}. Build one from the repo root with "
+                    f"`engram build .`, or pass `path` pointing inside a mapped repo.")
         if name == "engram_query":
             return r.query(args["question"]).render(int(args.get("budget", 2500)))
         if name == "engram_explain":
@@ -185,5 +225,5 @@ class McpServer:
                 sys.stdout.flush()
 
 
-def serve(db_path: Path) -> None:
+def serve(db_path: Path | None = None) -> None:
     McpServer(db_path).serve_forever()

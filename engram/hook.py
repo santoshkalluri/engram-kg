@@ -95,6 +95,33 @@ def _segments(command: str) -> list[list[str]]:
     return out
 
 
+def _pipeline_stages(command: str) -> list[tuple[list[str], list[str] | None]]:
+    """[(argv, argv-of-the-stage-piping-into-it or None)] in order."""
+    out: list[tuple[list[str], list[str] | None]] = []
+    for part in re.split(r"\|\||&&|[;\n]", command):
+        prev: list[str] | None = None
+        for i, st in enumerate(part.split("|")):
+            try:
+                argv = shlex.split(st)
+            except ValueError:
+                argv = st.split()
+            if not argv:
+                continue
+            argv_s = _strip_wrappers_soft(argv)
+            out.append((argv, prev if i else None))
+            prev = argv_s
+    return out
+
+
+def _strip_wrappers_soft(argv: list[str]) -> list[str]:
+    i = 0
+    while i < len(argv) and (os.path.basename(argv[i]) in (
+            "frostkeep", "frostkeep.py", "run", "--", "sudo", "nice", "timeout", "env",
+            "time", "stdbuf", "nohup", "exec") or re.fullmatch(r"[A-Za-z_]\w*=.*|-\S*|\d+", argv[i])):
+        i += 1
+    return argv[i:] or argv
+
+
 def _parse_search(argv: list[str]) -> tuple[list[str], list[str]] | None:
     """(patterns, paths) of one grep/rg/git-grep invocation, or None."""
     i = 0
@@ -169,11 +196,17 @@ def searches(data: dict) -> list[tuple[str, str | None]]:
         return []
     out: list[tuple[str, str | None]] = []
     cur = ""                                   # `cd net && grep -rn x .` searches net/
-    for argv in _segments(cmd):
+    for argv, piped_from in _pipeline_stages(cmd):
         if argv[:1] == ["cd"] and len(argv) == 2:
             cur = argv[1] if os.path.isabs(argv[1]) else os.path.join(cur, argv[1])
             continue
         got = _parse_search(argv)
+        if got and piped_from is not None and not got[1] \
+                and os.path.basename(argv[0]) != "xargs" \
+                and os.path.basename(piped_from[0] if piped_from else "") not in _READ_TOOLS:
+            # `codex exec ... | grep -i hook`: filtering a command's OUTPUT,
+            # not searching code (`cat a.c | grep x` still counts)
+            continue
         if got:
             pats, paths = got
             where = paths[0] if paths else None
