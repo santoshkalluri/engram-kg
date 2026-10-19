@@ -7,7 +7,10 @@ searched names exist in an engram map of that repo, appends a short block of
 map facts to the agent's context (never to the user's screen).
 
 Design rules:
-  * silent (`{}`) unless the search ran inside a repo with `.engram/engram.db`
+  * facts only from a map of THIS code: the repo's own `.engram/engram.db`, or
+    a map of another copy that registry.py verified identical file by file
+  * no map here: one short note per session instead of silence (a look-alike
+    copy's map is checked in the background, and named if it differs)
   * stdlib + sqlite only, read-only, fast (one indexed lookup per name)
   * never breaks a tool call: any error -> `{}`
   * once per name per session, capped per session; no user-visible message
@@ -254,6 +257,71 @@ def find_map(start: str | None, cwd: str | None) -> Path | None:
             if best is None or built > best[0]:
                 best = (built, db)
     return best[1] if best else None
+
+
+def _registry():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from engram import registry
+    return registry
+
+
+def _search_dir(where: str | None, cwd: str | None) -> Path:
+    base = Path(cwd or os.getcwd())
+    p = Path(where) if where else base
+    if not p.is_absolute():
+        p = base / p
+    p = p.resolve() if p.exists() else base.resolve()
+    return p if p.is_dir() else p.parent
+
+
+def _ensure_registered(db: Path, built: float) -> None:
+    """Maps built before the registry existed join it the first time they are used."""
+    reg = _registry()
+    info = reg.load()["maps"].get(str(db.resolve()), {})
+    if info.get("built") != built or info.get("anchors_v") != reg.ANCHORS_V:
+        reg.register(db)
+
+
+def resolve(where: str | None, cwd: str | None):
+    """(db, root, built, note): the map to answer from, the root its paths are
+    relative to, the staleness clock — or db None and a one-time note."""
+    db = find_map(where, cwd)
+    if db is not None:
+        con = _open(db)
+        try:
+            root = _meta(con, "root") or str(db.parent.parent)
+            built = float(_meta(con, "last_build") or 0)
+        finally:
+            con.close()
+        try:
+            _ensure_registered(db, built)
+        except Exception:
+            pass
+        return db, root, built, None
+    here = _search_dir(where, cwd)
+    m = _registry().lookup(here)
+    if m.kind == "identical":
+        return m.db, m.root, m.built, None
+    if m.kind == "checking":
+        return None, m.root, 0.0, (
+            f"checking:{m.root}",
+            f"[engram] No code map for {m.root}. A map of {m.map_root} may be the same "
+            f"code — it is being compared file by file in the background; if identical, "
+            f"its facts appear on later searches here. Exact facts now: "
+            f"`engram build {m.root}`.")
+    if m.kind == "differs":
+        ex = "; ".join(m.examples[:3])
+        n = "some files differ" if m.ndiff < 0 else f"{m.ndiff} file(s) differ"
+        return None, m.root, 0.0, (
+            f"differs:{m.root}",
+            f"[engram] No code map for {m.root}. The closest map ({m.map_root}) is NOT "
+            f"the same code ({n}, e.g. {ex}), so its facts are not used "
+            f"here. For call/impact facts on this copy: `engram build {m.root}`.")
+    return None, str(here), 0.0, (
+        "none",
+        f"[engram] No code map covers {here}, so this search got no map facts "
+        f"(callers via function pointers / ops tables, impact). To get them: "
+        f"`engram build <repo root>`.")
 
 
 def _open(db: Path) -> sqlite3.Connection:
@@ -588,14 +656,17 @@ def post_tool_use(data: dict) -> dict:
         return {}
     blocks: list[str] = []
     header = None
+    notes = set(st.get("notes", []))
     for pattern, where in found:
-        db = find_map(where, cwd)
+        db, root, built, note = resolve(where, cwd)
         if db is None:
+            if note and note[0] not in notes and identifiers(pattern):
+                notes.add(note[0])
+                blocks.append(note[1])
             continue
+        own = find_map(where, cwd) is not None
         con = _open(db)
         try:
-            root = _meta(con, "root") or str(db.parent.parent)
-            built = float(_meta(con, "last_build") or 0)
             for name in identifiers(pattern):
                 if len(blocks) >= MAX_NAMES_PER_CALL:
                     break
@@ -609,8 +680,11 @@ def post_tool_use(data: dict) -> dict:
                 blocks.append(block)
                 if header is None:
                     n_files = con.execute("SELECT COUNT(*) FROM files").fetchone()[0]
-                    fresh = _maybe_refresh(db, root, n_files, built)
-                    header = (f"[engram map of {root}, built "
+                    fresh = _maybe_refresh(db, root, n_files, built) if own else ""
+                    origin = (f"engram map of {root}, built" if own else
+                              f"engram map of {_meta(con, 'root')}, verified identical "
+                              f"to this copy ({root}) on")
+                    header = (f"[{origin} "
                               f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}] "
                               f"Your search finds text; the map below also shows links grep "
                               f"cannot (function pointers, ops tables, overrides) and how "
@@ -620,28 +694,33 @@ def post_tool_use(data: dict) -> dict:
     if not blocks:
         return {}
     st["reported"] = sorted(reported)
+    st["notes"] = sorted(notes)
     _save(path, st)
-    return _emit("PostToolUse", header + "\n" + "\n".join(blocks))
+    return _emit("PostToolUse", "\n".join(([header] if header else []) + blocks))
 
 
 def user_prompt_submit(data: dict) -> dict:
-    db = find_map(None, data.get("cwd"))
-    if db is None:
-        return {}
+    db, root, built, note = resolve(None, data.get("cwd"))
     path, st = _state(str(data.get("session_id") or data.get("sessionId") or ""))
-    if st.get("announced") == str(db):
+    if db is None:
+        # a look-alike copy is worth a word up front; a plain unmapped folder is
+        # only mentioned when a code search there actually comes up empty
+        notes = set(st.get("notes", []))
+        if not note or note[0] == "none" or note[0] in notes:
+            return {}
+        notes.add(note[0])
+        st["notes"] = sorted(notes)
+        _save(path, st)
+        return _emit("UserPromptSubmit", note[1])
+    if st.get("announced") == f"{db}|{root}":
         return {}
-    con = _open(db)
-    try:
-        root = _meta(con, "root") or str(db.parent.parent)
-        built = float(_meta(con, "last_build") or 0)
-    finally:
-        con.close()
-    st["announced"] = str(db)
+    st["announced"] = f"{db}|{root}"
     _save(path, st)
+    copy = "" if Path(db).resolve().parent.parent == Path(root).resolve() else \
+        " — a map of another copy, verified identical file by file"
     return _emit("UserPromptSubmit", (
         f"[engram] This repo has a code map ({root}, built "
-        f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}). Before concluding who "
+        f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}{copy}). Before concluding who "
         f"calls / depends on something, check it: `engram impact NAME` (dependents incl. "
         f"function pointers and ops tables, each link labelled certain/likely/ambiguous), "
         f"`engram explain NAME`, `engram blindspots` (what the map cannot see). "

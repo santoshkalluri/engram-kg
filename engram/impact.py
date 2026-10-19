@@ -19,7 +19,7 @@ _DEP_RELATIONS = ("calls", "imports", "inherits", "guarded_by", "decl_of",
                   "may_call", "calls_slot", "registers", "expands")
 # hops that are the same function / text, not a level of callers: a prototype
 # (decl_of) and a macro (expands) do not use up --depth
-_TRANSPARENT = ("decl_of", "expands")
+_TRANSPARENT = ("decl_of", "expands", "may_call")
 _LEVEL_SHOW = 40          # dependents printed per depth level (all are counted)
 
 
@@ -120,6 +120,10 @@ def impact(store: Store, graph: Graph, name: str, depth: int = 3,
     out = [f"IMPACT of {root['key']} "
            f"({root['kind']}, {root['file_path']}:{root['line_start']})"]
     out.extend(describe(store, res, name))
+    rmeta = json.loads(root["meta"]) if root["meta"] else {}
+    if rmeta.get("config_stub"):
+        out.append(f"  note: config stub, compiled only when {rmeta['config_stub']}; "
+                   f"its callers prefer the real definition (links here are AMBIGUOUS)")
 
     # witnessed tier: tests OBSERVED reaching this function during a traced
     # run (attribution is transitive). Split by failure propagation: a

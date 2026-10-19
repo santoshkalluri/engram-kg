@@ -21,6 +21,7 @@ from .gitmine import mine
 from .graphops import Graph
 from .community import detect_and_store
 from .linker import Linker
+from . import registry
 from .scan import ScanResult, scan, read_text, sha256_file
 from .store import Store
 
@@ -194,4 +195,5 @@ def build(root: Path, db_path: Path | None = None,
     store.touch_build_stamp()
     stats.seconds = time.time() - t0
     store.close()
+    registry.register(store.db_path)     # lets identical copies of this tree use the map
     return stats

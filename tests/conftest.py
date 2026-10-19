@@ -12,6 +12,12 @@ from engram.store import Store
 os.environ["ENGRAM_STRICT"] = "1"
 
 
+@pytest.fixture(autouse=True)
+def _private_registry(tmp_path_factory, monkeypatch):
+    """Builds register their maps; tests must never touch the real ~/.engram."""
+    monkeypatch.setenv("ENGRAM_HOME", str(tmp_path_factory.mktemp("engram-home")))
+
+
 @pytest.fixture
 def corpus(tmp_path: Path) -> Path:
     """A small multi-language corpus with known ground truth."""

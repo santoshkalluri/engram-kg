@@ -64,9 +64,18 @@ def load_commits(root: Path, known_files: set[str]) -> list[Commit] | None:
         prefix = "" if str(rel) == "." else str(rel).replace("\\", "/") + "/"
     except ValueError:
         return None
-    out = _git(root, "log", "--no-merges", f"--max-count={MAX_COMMITS}",
-               "--date=unix", f"--pretty=format:%h{_SEP}%an{_SEP}%ad{_SEP}%s",
-               "--name-only")
+    # Path-limit the log to the scan root: otherwise MAX_COMMITS most-recent
+    # commits of a huge monorepo (e.g. the kernel) rarely touch the scanned
+    # subtree, leaving the intent layer nearly empty.
+    log_args = ["log", "--no-merges", f"--max-count={MAX_COMMITS}",
+                "--date=unix", f"--pretty=format:%h{_SEP}%an{_SEP}%ad{_SEP}%s",
+                "--name-only"]
+    if prefix:
+        # git runs with -C root, so pathspecs are relative to root, not the
+        # toplevel: limit to "." (the scan root). Passing the toplevel-relative
+        # prefix here silently matched nothing for every subdirectory map.
+        log_args += ["--", "."]
+    out = _git(root, *log_args, timeout=600)
     if out is None:
         return None
     commits: list[Commit] = []

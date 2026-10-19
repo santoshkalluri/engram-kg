@@ -13,8 +13,9 @@ def main() -> None:
     import sys
     src = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "quiz_results.jsonl"
     rows = [json.loads(l) for l in src.read_text().splitlines() if l.strip()]
+    order = {"none": 0, "grep": 1, "graphify": 2, "engram": 3}
     conds = sorted({r["condition"] for r in rows},
-                   key=["none", "grep", "engram"].index)
+                   key=lambda c: order.get(c, 9))
     types = sorted({r["type"] for r in rows})
     cell = defaultdict(list)
     for r in rows:

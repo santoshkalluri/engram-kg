@@ -88,10 +88,19 @@ def test_c_first_class_headers_macros_decls_and_pointer_dispatch(tmp_path):
     # dispatch.c includes api.h, so the table entry `charge` resolves through the
     # include to the prototype (exact), and decl_of carries it to the
     # implementation — previously both were guessed as AMBIGUOUS
-    # `OPS[0](...)`: dispatch by table index — any entry may run, so the link
-    # is AMBIGUOUS even though the name resolves exactly through api.h
-    assert ("api.h::charge", "AMBIGUOUS") in [(r["key"], r["confidence"]) for r in rows]
-    assert "api.c::charge" not in [r["key"] for r in rows]
+    # `OPS[0](...)`: dispatch by table index through the OPS array's slot
+    # (2026-10-07; before: AMBIGUOUS calls to every table entry of the file)
+    assert rows == [] or "api.c::charge" not in [r["key"] for r in rows]
+    slot_rows = store.conn.execute(
+        "SELECT b.key, e.confidence FROM edges e JOIN nodes b ON e.dst=b.id "
+        "WHERE e.src=? AND e.relation='calls_slot'", (run,)).fetchall()
+    assert [(r["key"], r["confidence"]) for r in slot_rows] == \
+        [("slot::dispatch.c::OPS[]", "EXTRACTED")]
+    row = store.conn.execute(
+        "SELECT e.confidence FROM edges e WHERE e.src=? AND e.dst=? "
+        "AND e.relation='may_call'",
+        (store.node_id("slot::dispatch.c::OPS[]"), store.node_id("api.h::charge"))).fetchone()
+    assert row and row["confidence"] == "EXTRACTED"
     row = store.conn.execute(
         "SELECT relation FROM edges WHERE src=? AND dst=?",
         (store.node_id("api.h::charge"), store.node_id("api.c::charge"))).fetchone()

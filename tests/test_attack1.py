@@ -64,17 +64,26 @@ def test_c1_ifdef_stub_keeps_real_function_callers(tmp_path):
         "drivers/d.c": "#include <linux/feat.h>\nint d_probe(void) { return feat_enable(3); }\n"
                        "int d_outer(void) { return d_probe(); }\n",
     })
-    # the call links to BOTH configurations, never certainly to the stub
+    # the call links to BOTH configurations, never certainly to the stub.
+    # 2026-10-07 (G5): the real prototype is preferred; it holds only when
+    # CONFIG_FEAT is on, so INFERRED (D5) — never EXTRACTED. The config-off
+    # stub stays linked, AMBIGUOUS. Before, every caller of the real function
+    # was AMBIGUOUS (kvm_hv_vcpu_init)
     calls = _edges(s, "drivers/d.c::d_probe", rel="calls")
-    assert {c for _d, _r, c in calls} == {"AMBIGUOUS"}, calls
+    assert ("include/linux/feat.h::feat_enable@3", "calls", "INFERRED") in calls, calls
+    assert ("include/linux/feat.h::feat_enable", "calls", "AMBIGUOUS") in calls, calls
     out, deps = _deps(s, "kernel/feat.c::feat_enable")
     assert "drivers/d.c::d_probe" in deps, out
-    assert "[AMBIGUOUS]" in out.split("drivers/d.c::d_probe")[1].splitlines()[0]
+    assert "[INFERRED]" in out.split("drivers/d.c::d_probe")[1].splitlines()[0]
     # d_outer -> d_probe is an EXTRACTED call, but the path to feat_enable is
     # only as strong as its weakest link (M2)
     assert "drivers/d.c::d_outer" in deps
-    assert "[AMBIGUOUS]" in out.split("drivers/d.c::d_outer")[1].splitlines()[0]
+    assert "[INFERRED]" in out.split("drivers/d.c::d_outer")[1].splitlines()[0]
     assert "may be incomplete" in out                                   # M1
+    # the stub itself still shows its (possible) callers, flagged
+    out, deps = _deps(s, "include/linux/feat.h::feat_enable")
+    assert "config stub" in out and "!CONFIG_FEAT" in out
+    assert "[AMBIGUOUS]" in out.split("drivers/d.c::d_probe")[1].splitlines()[0]
 
 
 def test_c2_tied_arch_headers_are_ambiguous_not_alphabetical(tmp_path):
@@ -151,7 +160,12 @@ def test_m4_m5_tables_entry_macros_syscalls(tmp_path):
         }
     """})
     assert s.node_id("drv.c::handlers") and not s.node_id("drv.c::int")
-    assert {c for _d, _r, c in _edges(s, "drv.c::fire", rel="calls")} == {"AMBIGUOUS"}
+    # 2026-10-07: `handlers[i](...)` dispatches through that array's slot
+    # (which entry runs is the slot's uncertainty), not AMBIGUOUS calls to
+    # every table entry in the file
+    assert ("slot::drv.c::handlers[]", "calls_slot", "EXTRACTED") in _edges(s, "drv.c::fire")
+    assert {d for d, r, _c in _edges(s, "slot::drv.c::handlers[]") if r == "may_call"} \
+        == {"drv.c::d_open", "drv.c::d_read"}
     meta = lambda k: s.conn.execute("SELECT meta FROM nodes WHERE key=?", (k,)).fetchone()[0]
     assert "module_init" in meta("drv.c::foo_init")
     assert "syscall read" in meta("drv.c::sys_read")

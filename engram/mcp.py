@@ -3,7 +3,7 @@
 Exposes the graph to any MCP-capable agent:
   engram_query(question, budget) -> hybrid PPR retrieval with passages
   engram_explain(name)           -> node card with true-direction edges
-  engram_path(a, b)              -> weighted shortest path
+  engram_path(a, b, mode)        -> call chain a -> b (or any-relation path)
   engram_overview()              -> central nodes + communities
 """
 
@@ -79,10 +79,17 @@ _TOOLS = [
     },
     {
         "name": "engram_path",
-        "description": "Weighted shortest path between two named entities.",
+        "description": "Path between two named entities. For two functions: the "
+                       "call chain a -> b (caller to callee, through function-pointer "
+                       "slots); mode 'any' gives the weighted shortest path over every "
+                       "relation in either direction.",
         "inputSchema": {
             "type": "object",
-            "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "path": _PATH_PROP},
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"},
+                           "mode": {"type": "string", "enum": ["auto", "calls", "any"],
+                                    "description": "auto (default): calls when both "
+                                                   "ends are code"},
+                           "path": _PATH_PROP},
             "required": ["a", "b"],
         },
     },
@@ -135,14 +142,32 @@ class McpServer:
     def __init__(self, db_path: Path | None = None):
         self.fixed = Path(db_path) if db_path else None
         self._open: dict[Path, Retriever] = {}
+        self._note = ""
 
     def _retriever(self, args: dict) -> Retriever | None:
         db = self.fixed
+        self._note = ""
         if db is None:
             where = Path(args.get("path") or ".")
             if not where.is_absolute():
                 where = Path.cwd() / where
-            db = _nearest_map(where if where.is_dir() else where.parent)
+            here = where if where.is_dir() else where.parent
+            db = _nearest_map(here)
+            if db is None:
+                # another copy's map, only once it is verified identical
+                from . import registry
+                m = registry.lookup(here.resolve())
+                if m.kind == "identical":
+                    db = m.db
+                    self._note = (f"[map of {m.map_root}, verified identical to this "
+                                  f"copy ({m.root})]\n")
+                elif m.kind in ("checking", "differs"):
+                    self._note = (f" A map of {m.map_root} looks like this copy ("
+                                  + ("being compared file by file in the background; "
+                                     "ask again shortly" if m.kind == "checking" else
+                                     ("but " + ("some files differ" if m.ndiff < 0 else
+                                             f"{m.ndiff} file(s) differ") + ", so it is not used"))
+                                  + ").")
         if db is None or not db.is_file():
             return None
         if db not in self._open:
@@ -156,7 +181,11 @@ class McpServer:
         if r is None:
             where = args.get("path") or str(Path.cwd())
             return (f"no engram map covers {where}. Build one from the repo root with "
-                    f"`engram build .`, or pass `path` pointing inside a mapped repo.")
+                    f"`engram build .`, or pass `path` pointing inside a mapped repo."
+                    f"{self._note}")
+        return self._note + self._dispatch(r, name, args)
+
+    def _dispatch(self, r: Retriever, name: str, args: dict) -> str:
         if name == "engram_query":
             return r.query(args["question"]).render(int(args.get("budget", 2500)))
         if name == "engram_explain":
@@ -168,7 +197,7 @@ class McpServer:
             return impact(r.store, r.graph, args["name"],
                           depth=int(args.get("depth", 3)))
         if name == "engram_path":
-            return r.path(args["a"], args["b"])
+            return r.path(args["a"], args["b"], mode=args.get("mode") or "auto")
         if name == "engram_overview":
             return r.overview()
         if name == "engram_note":

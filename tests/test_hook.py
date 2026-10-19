@@ -130,12 +130,16 @@ def test_once_per_session_and_cap(kern, monkeypatch):
     assert _run("post-tool-use", q, monkeypatch) == {}               # cap reached
 
 
-def test_silent_outside_a_map_and_on_bad_input(tmp_path, kern, monkeypatch):
+def test_no_map_says_so_once_and_bad_input_is_silent(tmp_path, kern, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert _run("post-tool-use", {"session_id": "s5", "cwd": str(plain), "tool_name": "Bash",
-                                  "tool_input": {"command": "grep -rn synchronize_net ."}},
-                monkeypatch) == {}
+    p = {"session_id": "s5", "cwd": str(plain), "tool_name": "Bash",
+         "tool_input": {"command": "grep -rn synchronize_net ."}}
+    ctx = _ctx(_run("post-tool-use", p, monkeypatch))
+    assert f"No code map covers {plain}" in ctx and "direct callers" not in ctx
+    assert _run("post-tool-use", p, monkeypatch) == {}            # once per session
+    assert _run("user-prompt-submit", {"session_id": "s5b", "cwd": str(plain)},
+                monkeypatch) == {}                               # no up-front noise
     assert _run("post-tool-use", {"tool_name": "Bash", "tool_input": "not-a-dict"},
                 monkeypatch) == {}
     monkeypatch.setattr("sys.stdin", io.StringIO("{{{ not json"))

@@ -699,9 +699,13 @@ class Retriever:
         if r["signature"]:
             out.append(f"  signature: {r['signature']}")
         if r["meta"]:
-            oc = json.loads(r["meta"]).get("observed_calls")
+            meta = json.loads(r["meta"])
+            oc = meta.get("observed_calls")
             if oc:
                 out.append(f"  runtime: called {oc}x in observed runs")
+            if meta.get("config_stub"):
+                out.append(f"  config stub: compiled only when {meta['config_stub']} — "
+                           f"callers are linked to the real definition first")
         if r["doc"]:
             out.append(f"  doc: {r['doc'][:300]}")
         if r["community"] is not None:
@@ -722,18 +726,125 @@ class Retriever:
                 out.append(f"    {arrow} {mr['key']}")
         return "\n".join(out)
 
-    def path(self, a: str, b: str) -> str:
+    # call-direction path: only edges along which control flows from the
+    # caller to the callee (a prototype IS its definition, a macro expands
+    # to its body, a slot dispatches to what is registered in it)
+    _CALL_FORWARD = {"calls": 1.0, "calls_slot": 1.0, "may_call": 0.2,
+                     "decl_of": 0.1, "expands": 0.3}
+    _CONF_COST = {"OBSERVED": 0.0, "EXTRACTED": 0.0, "INFERRED": 0.5, "AMBIGUOUS": 2.0}
+    _CALLABLE_KINDS = {"function", "method", "macro", "slot", "constructor",
+                       "modifier", "fallback", "receive"}
+
+    def _call_path(self, src: int, dst: int, max_settled: int = 300_000,
+                   confs: tuple[str, ...] = ("OBSERVED", "EXTRACTED", "INFERRED")):
+        """Cheapest forward call chain src -> dst: [(node, relation, confidence)]
+        (relation/confidence of the edge INTO node; None for src), or None.
+        Lower-confidence links cost more, so an EXTRACTED chain wins over a
+        shorter AMBIGUOUS one."""
+        import heapq
+        rels = tuple(self._CALL_FORWARD)
+        qm = ",".join("?" * len(rels))
+        cq = ",".join("?" * len(confs))
+        dist = {src: 0.0}
+        prev: dict[int, tuple[int, str, str]] = {}
+        pq = [(0.0, src)]
+        settled = 0
+        while pq:
+            d, n = heapq.heappop(pq)
+            if n == dst:
+                chain, cur = [], dst
+                while cur != src:
+                    p, rel, conf = prev[cur]
+                    chain.append((cur, rel, conf))
+                    cur = p
+                chain.append((src, None, None))
+                return list(reversed(chain))
+            if d > dist.get(n, float("inf")):
+                continue
+            settled += 1
+            if settled > max_settled:
+                return None
+            for r in self.store.conn.execute(
+                    f"SELECT dst, relation, confidence FROM edges WHERE src = ? "
+                    f"AND relation IN ({qm}) AND confidence IN ({cq})",
+                    (n, *rels, *confs)):
+                m = r["dst"]
+                nd = d + self._CALL_FORWARD[r["relation"]] \
+                    + self._CONF_COST.get(r["confidence"], 1.0)
+                if nd < dist.get(m, float("inf")):
+                    dist[m] = nd
+                    prev[m] = (n, r["relation"], r["confidence"])
+                    heapq.heappush(pq, (nd, m))
+        return None
+
+    @staticmethod
+    def _weakest(chain) -> str:
+        rank = {"OBSERVED": 0, "EXTRACTED": 1, "INFERRED": 2, "AMBIGUOUS": 3}
+        confs = [c for _n, _r, c in chain[1:] if c]
+        return max(confs, key=lambda c: rank.get(c, 4)) if confs else "EXTRACTED"
+
+    def _render_call_path(self, chain) -> list[str]:
+        rows = self.store.get_nodes([c[0] for c in chain])
+        out = []
+        for i, (nid, _rel, _conf) in enumerate(chain):
+            r = rows.get(nid)
+            label = r["key"] if r else str(nid)
+            if i < len(chain) - 1:
+                _n, rel, conf = chain[i + 1]
+                out.append(f"  {label} --{rel} [{conf}]-->")
+            else:
+                out.append(f"  {label}")
+        return out
+
+    def path(self, a: str, b: str, mode: str = "auto") -> str:
+        """Path between two entities. mode "calls": call direction only
+        (caller -> callee, through slots / prototypes / macros); "any": the
+        weighted shortest path over every relation, either direction;
+        "auto" (default): "calls" when both ends are callable code."""
         from .names import describe
         ra, rb = self._resolve(a), self._resolve(b)
         if ra is None or rb is None:
             missing = a if ra is None else b
             return f"no node matching {missing!r}"
         notes = describe(self.store, ra, a) + describe(self.store, rb, b)
+        if mode == "auto":
+            kinds = {r["kind"] for r in self.store.get_nodes([ra.nid, rb.nid]).values()}
+            mode = "calls" if kinds <= self._CALLABLE_KINDS else "any"
+        if mode == "calls":
+            # only links the map is sure of (EXTRACTED / INFERRED); a chain that
+            # needs an AMBIGUOUS guess is reported separately, never as the answer
+            chain = self._call_path(ra.nid, rb.nid)
+            if chain:
+                return "\n".join([f"call path ({len(chain) - 1} hops, caller -> callee, "
+                                  f"weakest link: {self._weakest(chain)}):"]
+                                 + notes + self._render_call_path(chain))
+            out = [f"no call path from {a!r} to {b!r} over EXTRACTED/INFERRED links "
+                   f"(followed: calls, slot dispatch, prototypes, macro expansion)"] + notes
+            amb = self._call_path(ra.nid, rb.nid,
+                                  confs=("OBSERVED", "EXTRACTED", "INFERRED", "AMBIGUOUS"))
+            if amb:
+                out.append(f"a chain exists only through AMBIGUOUS links ({len(amb) - 1} "
+                           f"hops) — a guess, verify each [AMBIGUOUS] step:")
+                out += self._render_call_path(amb)
+            back = self._call_path(rb.nid, ra.nid)
+            if back:
+                out.append(f"the other direction exists — {b!r} reaches {a!r} "
+                           f"({len(back) - 1} hops, weakest link: {self._weakest(back)}):")
+                out += self._render_call_path(back)
+            p = self.graph.shortest_path(ra.nid, rb.nid)
+            if p:
+                out.append(f"undirected link ({len(p) - 1} hops; mixes relations and "
+                           f"directions — NOT a call chain; `--any` shows it as the answer):")
+                out += self._render_any_path(p)
+            return "\n".join(out)
         p = self.graph.shortest_path(ra.nid, rb.nid)
         if not p:
             return "\n".join([f"no path between {a!r} and {b!r}"] + notes)
+        return "\n".join([f"path ({len(p) - 1} hops):"] + notes + self._render_any_path(p))
+
+    def _render_any_path(self, p: list[int]) -> list[str]:
         rows = self.store.get_nodes(p)
-        out = [f"path ({len(p) - 1} hops):"] + notes
+        out = []
         for i, nid in enumerate(p):
             r = rows.get(nid)
             label = r["key"] if r else str(nid)
@@ -747,4 +858,4 @@ class Retriever:
                 out.append(f"  {label} {arrow}")
             else:
                 out.append(f"  {label}")
-        return "\n".join(out)
+        return out

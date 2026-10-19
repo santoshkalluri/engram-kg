@@ -120,6 +120,13 @@ def run_one(root: Path, q: dict, cond: str) -> dict:
     elif cond == "grep":
         ctx = "Grep results from the codebase:\n" + \
             grep_context(root, q["symbol"])
+    elif cond == "graphify":
+        p = subprocess.run(["graphify", "query", q["question"],
+                            "--budget", "2000"],
+                           cwd=root, capture_output=True, text=True,
+                           timeout=120)
+        ctx = "Retrieved context from the codebase:\n" + \
+            (p.stdout or "(no output)")[:8000]
     else:
         ctx = "Retrieved context from the codebase:\n" + \
             engram_context(root, q["question"])

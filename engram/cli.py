@@ -3,7 +3,7 @@
   engram build [PATH]              build/update the graph (incremental)
   engram query "QUESTION"          hybrid PPR retrieval with passages
   engram explain NAME              node card
-  engram path A B                  weighted shortest path
+  engram path A B [--any]         call chain A -> B (or any-relation path)
   engram overview                  central nodes + communities
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
@@ -34,8 +34,27 @@ def _find_db(start: Path) -> Path | None:
     return None
 
 
+def _copy_db(start: Path) -> Path | None:
+    """No map here: another copy's map, but only once verified identical."""
+    from . import registry
+    m = registry.lookup(start.resolve())
+    if m.kind == "identical":
+        print(f"[map of {m.map_root}, verified identical to this copy ({m.root})]",
+              file=sys.stderr)
+        return m.db
+    if m.kind == "checking":
+        print(f"a map of {m.map_root} looks like this copy; it is being compared file "
+              f"by file in the background — try again shortly", file=sys.stderr)
+    elif m.kind == "differs":
+        n = "some files" if m.ndiff < 0 else f"{m.ndiff} file(s)"
+        print(f"the closest map ({m.map_root}) differs from this copy in {n}, "
+              f"so it is not used", file=sys.stderr)
+    return None
+
+
 def _open_store(args) -> Store:
-    db = Path(args.db) if getattr(args, "db", None) else _find_db(Path.cwd())
+    db = Path(args.db) if getattr(args, "db", None) else \
+        (_find_db(Path.cwd()) or _copy_db(Path.cwd()))
     if db is None or not db.exists():
         print("no graph found — run `engram build [path]` first", file=sys.stderr)
         raise SystemExit(1)
@@ -72,9 +91,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p.add_argument("--depth", type=int, default=3)
 
-    p = sub.add_parser("path", help="shortest path between two entities")
+    p = sub.add_parser("path", help="path between two entities (call direction "
+                                    "for two functions; --any for any relation)")
     p.add_argument("a")
     p.add_argument("b")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--calls", action="store_const", const="calls", dest="mode",
+                   help="call direction only: caller -> callee (default for functions)")
+    g.add_argument("--any", action="store_const", const="any", dest="mode",
+                   help="weighted shortest path over every relation, either direction")
 
     sub.add_parser("overview", help="global view: central nodes + communities")
 
@@ -113,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                                       "files, unresolved refs, runtime coverage")
 
     sub.add_parser("serve", help="MCP stdio server")
+    sub.add_parser("maps", help="every built map, and copies checked against them")
 
     p = sub.add_parser("watch", help="poll for changes and rebuild")
     p.add_argument("path", nargs="?", default=".")
@@ -171,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             return 0
 
+    if args.cmd == "maps":
+        from . import registry
+        return registry.main(["list"])
     if args.cmd == "serve":
         # an MCP server registered for every session starts in any folder:
         # the map is found per call (see mcp.McpServer), never required here
@@ -263,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         return code
     elif args.cmd == "path":
         from .retrieve import Retriever
-        print(Retriever(store).path(args.a, args.b))
+        print(Retriever(store).path(args.a, args.b, mode=args.mode or "auto"))
     elif args.cmd == "overview":
         from .retrieve import Retriever
         print(Retriever(store).overview())

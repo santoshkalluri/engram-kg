@@ -20,6 +20,7 @@ import re
 import sys
 from collections import defaultdict
 
+from .extractors.c_lang import STATIC_CALL_PRIMS
 from .ids import normalize
 from .store import EdgeRec, NodeRec, Store
 
@@ -37,6 +38,20 @@ _SOL_CONTRACT_KINDS = ("contract", "interface", "library")
 _C_EXTS = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh")
 _C_MAX_ALTERNATIVES = 32       # config/arch alternatives kept per ambiguous choice
 _CPP_EXTS = (".cc", ".cpp", ".cxx", ".hpp", ".hh")
+# Static-call idioms as data (see extractors/c_lang.py STATIC_CALL_*). Wrapper
+# macros and key->slot rules are normally learned from the #defines in the map;
+# these fallbacks cover maps that do not include the header defining them
+# (a map of arch/x86/kvm alone lacks asm/kvm_host.h).
+_CALL_WRAPPERS_FALLBACK = {
+    "kvm_x86_call": "kvm_x86_{}",
+    "kvm_pmu_call": "kvm_x86_pmu_{}",
+    "kvm_nested_call": "kvm_x86_nested_{}",
+}
+_STATIC_KEY_FALLBACK = (            # key prefix -> struct whose members the keys mirror
+    ("kvm_x86_pmu_", "kvm_pmu_ops"),
+    ("kvm_x86_nested_", "kvm_x86_nested_ops"),
+    ("kvm_x86_", "kvm_x86_ops"),
+)
 
 
 _SOL_CATS = (("uint", re.compile(r"uint\d*")), ("int", re.compile(r"int\d*")),
@@ -170,6 +185,7 @@ class Linker:
         self.c_defs: set[str] = set()          # C function nodes that are definitions
         self.c_static: set[str] = set()        # file-private (static) C functions
         self.c_weak: set[str] = set()          # `__weak` defaults (overridable at link time)
+        self.c_stub: set[str] = set()          # `#else` stubs of a CONFIG_ option (compiled when OFF)
         for r in s.conn.execute(
                 "SELECT n.key, n.id, n.name, n.kind, f.path AS fp, "
                 "CASE WHEN n.kind='function' AND n.meta LIKE '%\"definition\": true%' "
@@ -177,7 +193,9 @@ class Linker:
                 "CASE WHEN n.kind='function' AND n.meta LIKE '%\"static\": true%' "
                 "THEN 1 ELSE 0 END AS isstatic, "
                 "CASE WHEN n.kind='function' AND n.meta LIKE '%\"weak\": true%' "
-                "THEN 1 ELSE 0 END AS isweak FROM nodes n "
+                "THEN 1 ELSE 0 END AS isweak, "
+                "CASE WHEN n.kind='function' AND n.meta LIKE '%\"config_stub\"%' "
+                "THEN 1 ELSE 0 END AS isstub FROM nodes n "
                 "LEFT JOIN files f ON n.file_id=f.id"):
             self.node_keys[r["key"]] = r["id"]
             self.kind_of[r["key"]] = r["kind"]
@@ -187,6 +205,8 @@ class Linker:
                 self.c_static.add(r["key"])
             if r["isweak"]:
                 self.c_weak.add(r["key"])
+            if r["isstub"]:
+                self.c_stub.add(r["key"])
             if r["kind"] in ("function", "method", "class", "macro"):
                 self.by_name[r["name"]].append(r["key"])
             elif r["kind"] == "variable":
@@ -283,10 +303,14 @@ class Linker:
         dispatches: list[dict] = []
         members: list[dict] = []
         usings: list[dict] = []
+        c_extra: dict[str, list[dict]] = {"slotcopy": [], "gvar": [], "static_call": [],
+                                          "call_wrapper": [], "typedef": [], "paramfill": [],
+                                          "chainarg": []}
         indirect = {"register": regs, "fnarg": fnargs, "dispatch": dispatches,
-                    "member": members, "using_global": usings}
+                    "member": members, "using_global": usings, **c_extra}
         all_refs = s.all_rawrefs()
         self.c_includes: dict[str, list] = defaultdict(list)
+        self._c_incl_rev = None
         self._c_vis_cache: dict = {}
         self.sol_imports: dict[str, set[str]] = defaultdict(set)
         self.sol_aliases: dict[str, dict[str, str]] = defaultdict(dict)
@@ -353,7 +377,7 @@ class Linker:
 
         sol_disp = [d for d in dispatches if d.get("file", "").endswith(".sol")]
         c_disp = [d for d in dispatches if not d.get("file", "").endswith(".sol")]
-        for e in (self._resolve_indirect(regs, fnargs, c_disp, members)
+        for e in (self._resolve_indirect(regs, fnargs, c_disp, members, c_extra)
                   + self._resolve_sol_dispatch(sol_disp, usings)):
             edges.append(e)
             stats[e.relation] += 1
@@ -653,7 +677,9 @@ class Linker:
         return keys, conf, score
 
     def _resolve_indirect(self, regs: list[dict], fnargs: list[dict],
-                          dispatches: list[dict], members: list[dict]) -> list[EdgeRec]:
+                          dispatches: list[dict], members: list[dict],
+                          extra: dict[str, list[dict]] | None = None) -> list[EdgeRec]:
+        extra = extra or {}
         out: list[EdgeRec] = []
         slots: dict[str, set[str]] = defaultdict(set)       # field -> struct types
         slot_size: dict[tuple[str, str], int] = defaultdict(int)
@@ -662,13 +688,97 @@ class Linker:
             st = stype or "?"
             key = f"slot::{st}.{field}"
             if key not in self.ext_nodes:
+                what = ("static call key" if stype == "static_call" else
+                        f"function-pointer slot .{field}"
+                        + (f" of struct {stype}" if stype else " (struct type unknown)"))
                 self.ext_nodes[key] = NodeRec(
-                    key, f"{st}.{field}", "slot", None, None, None,
-                    f"function-pointer slot .{field}"
-                    + (f" of struct {stype}" if stype else " (struct type unknown)"),
+                    key, f"{st}.{field}", "slot", None, None, None, what,
                     None, {"struct": stype, "field": field})
             return key
 
+        def table_slot(holder: str) -> str:
+            key = f"slot::{holder}[]"
+            if key not in self.ext_nodes:
+                name = holder.rsplit("::", 1)[-1]
+                self.ext_nodes[key] = NodeRec(
+                    key, f"{name}[]", "slot", None, None, None,
+                    f"function-pointer array {name} (any entry may run)", None,
+                    {"table": holder})
+            return key
+
+        # -- types first: struct members and global variables type the
+        # receiver chains of registrations, copies and dispatches
+        member_types: dict[str, set[str]] = defaultdict(set)
+        member_of: dict[tuple[str, str], set[str]] = defaultdict(set)   # (struct, field) -> type
+        for d in members:
+            member_types[d["field"]].add(d["name"])
+            if d.get("stype"):
+                member_of[(d["stype"], d["field"])].add(d["name"])
+        td: dict[str, set[str]] = defaultdict(set)          # typedef name -> struct
+        for d in extra.get("typedef", []):
+            if d.get("stype") and d["stype"] != d["name"]:
+                td[d["name"]].add(d["stype"])
+
+        def norm(t: str | None) -> str | None:
+            """Struct name for a declared type: `~item_t` (a typedef'd local)
+            -> item when the typedef is known, else None; struct names as is."""
+            if not t:
+                return None
+            if t.startswith("~"):
+                got = td.get(t[1:])
+                return next(iter(got)) if got and len(got) == 1 else None
+            got = td.get(t)
+            return next(iter(got)) if got and len(got) == 1 else t
+
+        member_of = {(norm(k[0]) or k[0], k[1]): {norm(t) or t for t in v}
+                     for k, v in member_of.items()}
+        gvar_types: dict[str, set[str]] = defaultdict(set)
+        gvar_here: dict[tuple[str, str], set[str]] = defaultdict(set)   # (file, name)
+        for d in extra.get("gvar", []):
+            gvar_types[d["name"]].add(norm(d["stype"]))
+            gvar_here[(d.get("file", ""), d["name"])].add(norm(d["stype"]))
+
+        def chain_type(stype: str | None, recv: str | None, base: str | None,
+                       file: str = "") -> str | None:
+            """Declared type at the end of `root(.hop)*`, or None. A global
+            root is typed by its declaration in the same file, else by the
+            single type every declaration of that name agrees on."""
+            if stype:
+                if not norm(stype):
+                    return None
+                cur = {norm(stype)}
+            elif base and len(gvar_here.get((file, base), ())) == 1:
+                cur = set(gvar_here[(file, base)])
+            elif base and len(gvar_types.get(base, ())) == 1:
+                cur = set(gvar_types[base])
+            else:
+                return None
+            for hop in [h for h in (recv or "").split(".") if h]:
+                cur = set().union(*(member_of.get((t, hop), set()) for t in cur))
+                if len(cur) != 1:
+                    return None
+            return next(iter(cur))
+
+        def owner_of(d: dict) -> str | None:
+            if d.get("recv") or d.get("base"):
+                return chain_type(d.get("stype"), d.get("recv"), d.get("base"),
+                                  d.get("file", ""))
+            return norm(d.get("stype"))
+
+        # `link->doit = doit;` (doit = parameter i of F): F's callers fill that slot
+        fills: dict[tuple[str, int], list[tuple[str | None, str, str, bool]]] = defaultdict(list)
+        for d in extra.get("paramfill", []):
+            if d["src_key"] in self.node_keys and d.get("arity") is not None:
+                fills[(d["name"], d["arity"])].append(
+                    (owner_of(d), d["field"], d.get("file", ""), d["src_key"] in self.c_static))
+
+        def fill_slots(callee: str | None, idx: int | None, file: str):
+            if callee is None or idx is None:
+                return []
+            return [(st, fld) for st, fld, ffile, static in fills.get((callee, idx), ())
+                    if not static or ffile == file]
+
+        tables: dict[str, list[str]] = defaultdict(list)      # var name -> table slots
         for d in regs:
             holder, src_file = d["src_key"], d.get("file", "")
             if holder not in self.node_keys:
@@ -678,15 +788,26 @@ class Linker:
                 self.report["registrations_unresolved"] += 1
                 continue
             self.report["registrations"] += 1
+            if d.get("alt") and conf == "EXTRACTED":
+                # a value only another configuration's macro produces
+                conf, score = "INFERRED", 0.7
             for k in keys:
                 out.append(EdgeRec(holder, k, "registers", conf, score, score,
                                    src_file, d.get("line", 0)))
-            if d.get("field"):
-                sk = slot(d.get("stype"), d["field"])
-                slots[d["field"]].add(d.get("stype") or "?")
-                slot_size[(d.get("stype") or "?", d["field"])] += 1
+            if d.get("table"):
+                sk = table_slot(holder)
+                if sk not in tables[d["table"]]:
+                    tables[d["table"]].append(sk)
                 for k in keys:
-                    sconf = conf if d.get("stype") else ("INFERRED" if conf == "EXTRACTED" else conf)
+                    out.append(EdgeRec(sk, k, "may_call", conf, min(score, 0.9),
+                                       min(score, 0.9), src_file, d.get("line", 0)))
+            if d.get("field"):
+                st = owner_of(d)
+                sk = slot(st, d["field"])
+                slots[d["field"]].add(st or "?")
+                slot_size[(st or "?", d["field"])] += 1
+                for k in keys:
+                    sconf = conf if st else ("INFERRED" if conf == "EXTRACTED" else conf)
                     out.append(EdgeRec(sk, k, "may_call", sconf, min(score, 0.9),
                                        min(score, 0.9), src_file, d.get("line", 0)))
 
@@ -706,34 +827,188 @@ class Linker:
             # handed to (INIT_WORK, request_irq, register_*_ops) is a hub with
             # thousands of callers; linking through it made every one of them a
             # false "dependent" of fn (cold attack 2026-09-30, finding C3).
+            # Only a parameter the callee demonstrably stores into a slot
+            # (`link->doit = doit;`, below) carries the callback on.
+            for st, fld in fill_slots(d.get("recv"), d.get("arity"), src_file):
+                sk = slot(st, fld)
+                slots[fld].add(st or "?")
+                slot_size[(st or "?", fld)] += 1
+                for k in keys:
+                    if self.kind_of.get(k) != "function":
+                        continue              # an ops TABLE passed along is data, not a target
+                    self.report["param_fills"] += 1
+                    out.append(EdgeRec(sk, k, "may_call", "INFERRED", 0.7, 0.7,
+                                       src_file, d.get("line", 0)))
 
-        member_types: dict[str, set[str]] = defaultdict(set)
-        member_of: dict[tuple[str, str], set[str]] = defaultdict(set)   # (struct, field) -> type
-        for d in members:
-            member_types[d["field"]].add(d["name"])
-            if d.get("stype"):
-                member_of[(d["stype"], d["field"])].add(d["name"])
+        # -- slot-to-slot copies `ctxt->execute = opcode.u.execute;`: the
+        # destination slot runs whatever the source slot holds (to a fixpoint:
+        # copies of copies)
+        live = {(t, f) for f, ts in slots.items() for t in ts}
+        copies = []
+        for d in extra.get("slotcopy", []):
+            if d["src_key"] not in self.node_keys:
+                continue
+            sx = d.get("extra") or {}
+            f = d.get("file", "")
+            copies.append((chain_type(d.get("stype"), d.get("recv"), d.get("base"), f),
+                           d["field"],
+                           chain_type(sx.get("stype"), sx.get("recv"), sx.get("base"), f),
+                           d["name"], d))
+        for d in extra.get("chainarg", []):
+            if d["src_key"] not in self.node_keys:
+                continue
+            sx = d.get("extra") or {}
+            f = d.get("file", "")
+            st = chain_type(sx.get("stype"), sx.get("recv"), sx.get("base"), f)
+            for dt, dfld in fill_slots(d["name"], d.get("arity"), f):
+                copies.append((dt, dfld, st, d["field"], dict(d, via_param=True)))
+        done: set[tuple] = set()
+        for _round in range(6):
+            grew = False
+            for dt, df, st, sf, d in copies:
+                if st:
+                    if (st, sf) not in live:
+                        continue
+                    conf, score = ("EXTRACTED", 0.9) if dt else ("INFERRED", 0.6)
+                elif ("?", sf) in live:
+                    st, conf, score = "?", "AMBIGUOUS", 0.3
+                else:
+                    continue
+                if d.get("via_param") and conf == "EXTRACTED":
+                    conf, score = "INFERRED", 0.7      # through a parameter: interprocedural
+                k = (dt or "?", df, st, sf)
+                if k in done or (dt or "?", df) == (st, sf):
+                    continue
+                done.add(k)
+                grew = True
+                live.add((dt or "?", df))
+                slots[df].add(dt or "?")
+                slot_size[(dt or "?", df)] += 1
+                self.report["slot_copies"] += 1
+                out.append(EdgeRec(slot(dt, df), slot(None if st == "?" else st, sf),
+                                   "may_call", conf, score, score, d.get("file", ""),
+                                   d.get("line", 0)))
+            if not grew:
+                break
+
+        # -- static calls: key -> slot(s), from static_call_update /
+        # DEFINE_STATIC_CALL* templates found in the map
+        rules: list[tuple[str, str, bool, dict]] = []
+        for d in extra.get("static_call", []):
+            tpl = d["name"]
+            if "{}" in tpl:
+                pre, suf = tpl.split("{}", 1)
+                rules.append((pre, suf, True, d))
+            elif d.get("value"):
+                sk = slot("static_call", tpl)
+                keys, conf, score = self._c_function(d["value"], d.get("file", ""))
+                for k in keys:
+                    out.append(EdgeRec(sk, k, "may_call", conf, min(score, 0.9),
+                                       min(score, 0.9), d.get("file", ""), d.get("line", 0)))
+                if keys:
+                    live.add(("static_call", tpl))
+            else:
+                rules.append((tpl, "", False, d))
+        wrappers = dict(_CALL_WRAPPERS_FALLBACK)
+        wrappers.update({d["name"]: d["field"] for d in extra.get("call_wrapper", [])
+                         if d.get("field")})
+        key_cache: dict[str, list[tuple[str, str, float]]] = {}
+
+        def static_targets(key: str) -> list[tuple[str, str, float]]:
+            if key in key_cache:
+                return key_cache[key]
+            cands: list[tuple[int, str, str]] = []
+            for pre, suf, param, d in rules:
+                if param:
+                    if not (key.startswith(pre) and key.endswith(suf)
+                            and len(key) > len(pre) + len(suf)):
+                        continue
+                    arg = key[len(pre):len(key) - len(suf)]
+                elif key == pre:
+                    arg = ""
+                else:
+                    continue
+                fld = (d.get("field") or "").replace("{}", arg)
+                t = d.get("stype") or chain_type(None, d.get("recv"), d.get("base"),
+                                                 d.get("file", ""))
+                if t and fld:
+                    cands.append((len(pre) + len(suf), t, fld))
+            cands.sort(key=lambda c: -c[0])
+            got: list[tuple[str, str, float]] = []
+            pick = [c for c in cands if (c[1], c[2]) in live] or cands[:1]
+            if pick:
+                best = pick[0][0]
+                for _n, t, fld in pick:
+                    if _n == best and slot(t, fld) not in [g[0] for g in got]:
+                        got.append((slot(t, fld), "EXTRACTED", 0.9))
+            elif not cands:
+                for pre, t in _STATIC_KEY_FALLBACK:
+                    if key.startswith(pre) and len(key) > len(pre):
+                        got.append((slot(t, key[len(pre):]), "INFERRED", 0.6))
+                        break
+            if ("static_call", key) in live:
+                got.append((slot("static_call", key), "EXTRACTED", 0.9))
+            key_cache[key] = got
+            return got
+
         for d in dispatches:
             caller, field_name = d["src_key"], d["field"]
-            types = slots.get(field_name)
-            if not types or caller not in self.node_keys:
-                self.report["dispatch_no_slot"] += 1
+            if caller not in self.node_keys:
                 continue
+            src_file, line = d.get("file", ""), d.get("line", 0)
+            if d.get("wrap"):
+                w = d["wrap"]
+                if w in STATIC_CALL_PRIMS:
+                    key = d["name"]
+                elif w in wrappers:
+                    key = wrappers[w].replace("{}", d["name"])
+                else:
+                    continue                  # `f(x)(y)`: not a static call
+                got = static_targets(key)
+                self.report["static_calls" if got else "static_calls_unresolved"] += 1
+                for sk, conf, score in got:
+                    out.append(EdgeRec(caller, sk, "calls_slot", conf, score, score,
+                                       src_file, line))
+                continue
+            if d.get("table"):
+                same = f"slot::{src_file}::{d['table']}[]"
+                cands = tables.get(d["table"], [])
+                pick = [same] if same in cands else (cands if len(cands) == 1 else [])
+                if pick:
+                    self.report["table_dispatches"] += 1
+                    out.append(EdgeRec(caller, pick[0], "calls_slot", "EXTRACTED", 1.0, 1.0,
+                                       src_file, line))
+                continue
+            types = slots.get(field_name) or set()
             typed = sorted(t for t in types if t != "?")
             prev = d.get("prev")
             exact = None
-            if d.get("stype"):
-                # declared types all the way: `struct Qdisc *q; q->ops->change()`
-                cur = {d["stype"]}
-                for hop in [h for h in (d.get("recv") or "").split(".") if h]:
-                    cur = set().union(*(member_of.get((t, hop), set()) for t in cur))
-                if len(cur) == 1 and next(iter(cur)) in types:
-                    exact = next(iter(cur))
-            narrowed = sorted(set(typed) & member_types.get(prev, set())) if prev else []
+            if d.get("stype") or d.get("base"):
+                # declared types all the way: `struct Qdisc *q; q->ops->change()`,
+                # `vcpu->arch.cb(` (kvm_vcpu.arch is a kvm_vcpu_arch), globals
+                exact = chain_type(d.get("stype"), d.get("recv"), d.get("base"), src_file)
             if exact:
-                targets, conf, score = [exact], "EXTRACTED", 0.9
-                types = {exact}                       # no `?` fallback: the type is known
-            elif narrowed:
+                # the receiver's type is known: exactly that struct's slot. If
+                # nothing in the map fills it, the call still points at the
+                # (empty) typed slot — a visible blind spot, never a guess at
+                # other structs' same-named slots or untyped `?` fills
+                sk = slot(exact, field_name)
+                if exact not in types:
+                    node = self.ext_nodes[sk]
+                    node.meta = dict(node.meta or {}, unfilled=True)
+                    node.signature = (f"function-pointer slot .{field_name} of struct {exact}: "
+                                      f"no implementation found in the map (blind spot)")
+                    self.report["dispatch_unfilled"] += 1
+                else:
+                    self.report["dispatches"] += 1
+                out.append(EdgeRec(caller, sk, "calls_slot", "EXTRACTED", 0.9, 0.9,
+                                   src_file, line))
+                continue
+            if not types:
+                self.report["dispatch_no_slot"] += 1
+                continue
+            narrowed = sorted(set(typed) & member_types.get(prev, set())) if prev else []
+            if narrowed:
                 targets, conf, score = narrowed, "INFERRED", 0.6
             else:
                 targets, conf, score = typed, "AMBIGUOUS", 0.3
@@ -746,7 +1021,7 @@ class Linker:
             for t in targets:
                 tconf, tscore = (conf, score) if t != "?" else ("AMBIGUOUS", 0.3)
                 out.append(EdgeRec(caller, f"slot::{t}.{field_name}", "calls_slot",
-                                   tconf, tscore, tscore, d.get("file", ""), d.get("line", 0)))
+                                   tconf, tscore, tscore, src_file, line))
         return out
 
     # -- Python: classes, MRO, re-exports ------------------------------------------
@@ -1377,6 +1652,18 @@ class Linker:
         self.report["c_includes_config_dependent"] += 1
         return [(p, "AMBIGUOUS") for p in top[:_C_MAX_ALTERNATIVES]]
 
+    def _c_includers(self) -> dict[str, set[str]]:
+        """header -> the .c files that #include it directly."""
+        got = getattr(self, "_c_incl_rev", None)
+        if got is None:
+            got = defaultdict(set)
+            for src, targets in self.c_includes.items():
+                if src.endswith((".c", ".cc", ".cpp", ".cxx")):
+                    for t, _certain in targets:
+                        got[t].add(src)
+            self._c_incl_rev = got
+        return got
+
     def _c_subprojects(self) -> set[str]:
         """Directories that carry their own `include/` tree (`tools`,
         `tools/testing/selftests/kvm`, `arch/x86`): separate sub-projects."""
@@ -1450,16 +1737,50 @@ class Linker:
                 out.extend(ks)
         return sorted(out)
 
+    def _drop_stubs(self, keys: list[str]) -> list[str]:
+        """`#ifdef CONFIG_X int f(); #else static inline int f() { return 0; }`:
+        when the real declaration/definition is a candidate too, the config-off
+        stub is not what a normal build calls. Dropped stubs are remembered so
+        the call can still be linked to them, labelled."""
+        real = [k for k in keys if k not in self.c_stub]
+        if not real or len(real) == len(keys):
+            return keys
+        # two BODIES in one file (`#ifdef FAST f(){..} #else f(){..}`) are two
+        # configurations of the same code, not a stub and its real function
+        f = lambda k: k.split("::")[0]
+        drop = [k for k in keys if k in self.c_stub
+                and not any(r in self.c_defs and f(r) == f(k) for r in real)]
+        if not drop:
+            return keys
+        self._last_stubs = drop
+        return [k for k in keys if k not in drop]
+
     def _resolve_c_name(self, name: str, src_file: str,
                         kinds: tuple[str, ...]) -> tuple[list[str], str, float, str]:
-        """(keys, confidence, score, how) for a C identifier used in `src_file`."""
+        """(keys, confidence, score, how) for a C identifier used in `src_file`.
+        A target chosen over a config-off stub holds only when that config
+        is on: never better than INFERRED."""
+        keys, conf, score, how = self._resolve_c_name_inner(name, src_file, kinds)
+        if self._last_stubs and conf == "EXTRACTED":
+            conf, score = "INFERRED", min(score, 0.7)
+        return keys, conf, score, how
+
+    def _resolve_c_name_inner(self, name: str, src_file: str,
+                              kinds: tuple[str, ...]) -> tuple[list[str], str, float, str]:
         pool = list(self.by_name.get(name, ()))
         if "variable" in kinds:
             pool += self.var_by_name.get(name, [])
+        self._last_stubs = []
         here = self._c_collapse([k for k in pool if self.kind_of.get(k) in kinds
                                  and k.split("::")[0] == src_file])
-        if len(here) == 1:
+        if len(here) >= 1:
             alts = self._c_config_alts(pool, kinds, src_file, here)
+            real = self._drop_stubs(here + alts)
+            if len(real) == 1:
+                return real, "EXTRACTED", 1.0, "local"
+            here = [k for k in here if k in real]
+            alts = [k for k in alts if k in real]
+        if len(here) == 1:
             if alts:
                 # `#ifndef HAVE_ARCH_CSUM_ADD csum_add() {..}` here, and an
                 # included arch header defines csum_add too: one is compiled out
@@ -1485,18 +1806,42 @@ class Linker:
                 # CHOICE (`<asm/processor.h>`: one per arch) may replace the
                 # certain one: `#ifndef ARCH_HAS_PREFETCHW` generic fallbacks
                 alts = self._c_config_alts(pool, kinds, src_file, seen)
-                if alts:
-                    return sorted(seen + alts)[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, \
+                real = self._drop_stubs(seen + alts)
+                if alts and len(real) > 1:
+                    return sorted(real)[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, \
                         "include-config"
+                seen = real
+            else:
+                seen = self._drop_stubs(seen)
             if len(seen) == 1:
                 return (seen, "EXTRACTED", 0.95, tier) if tier == "include" \
                     else (seen, "INFERRED", 0.7, tier)
             return seen[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, tier + "-ambiguous"
+        # a header compiled inside ONE .c file (a template like paging_tmpl.h,
+        # #included by mmu.c only): its bodies see that file's own (static)
+        # functions and everything that file includes before it
+        if src_file.endswith((".h", ".hh", ".hpp")):
+            inc = self._c_includers().get(src_file, set())
+            if len(inc) == 1:
+                host = next(iter(inc))
+                files = {host} | self._c_visible(host)[0]
+                seen = self._drop_stubs(self._c_collapse(
+                    [k for k in pool if self.kind_of.get(k) in kinds
+                     and k.split("::")[0] in files and k.split("::")[0] != src_file]))
+                bodies = [k for k in seen if k in self.c_defs or self.kind_of.get(k) == "macro"]
+                if len(bodies) == 1 and all(k in self.c_defs or k == bodies[0]
+                                            or k not in self.c_static for k in seen):
+                    # `mmu.c: int f() {}` + `mmu_internal.h: int f();`: one function
+                    seen = bodies
+                if len(seen) == 1:
+                    return seen, "EXTRACTED", 0.9, "includer"
+                if seen:
+                    return seen[:_C_MAX_ALTERNATIVES], "AMBIGUOUS", 0.4, "includer-ambiguous"
         # not visible through includes: link-time resolution by symbol name
         cands = [k for k in cands if k not in self.c_static]
         if name in _COMMON_NAMES or len(name) < 3:
             return [], "", 0.0, "common"
-        defs = [k for k in cands if k in self.c_defs] or cands
+        defs = self._drop_stubs([k for k in cands if k in self.c_defs] or cands)
         if len(defs) == 1:
             return defs, "INFERRED", 0.8, "global"
         if 2 <= len(defs) <= 4:
@@ -1510,6 +1855,12 @@ class Linker:
     def _resolve_c_call(self, d: dict) -> list[EdgeRec]:
         caller, name = d["caller_key"], d["name"]
         src_file, line = d.get("file", ""), d.get("line", 0)
+        if d.get("target") in self.node_keys:
+            # the extractor pinned the definition (a template instance's own
+            # branch of a macro defined once per `#if PTTYPE == ...`)
+            self.report["calls_resolved"] += 1
+            return [EdgeRec(caller, d["target"], "calls", "EXTRACTED", 1.0, 1.0,
+                            src_file, line)]
         keys, conf, score, how = self._resolve_c_name(
             name, src_file, ("function", "macro"))
         keys = [k for k in keys if k != caller]
@@ -1536,8 +1887,15 @@ class Linker:
         self.report["calls_ambiguous" if conf == "AMBIGUOUS" else "calls_resolved"] += 1
         if how.startswith("include"):
             self.report["c_calls_via_include"] += 1
-        return [EdgeRec(caller, k, "calls", conf, score, score, src_file, line)
-                for k in keys]
+        out = [EdgeRec(caller, k, "calls", conf, score, score, src_file, line)
+               for k in keys]
+        stubs = [k for k in getattr(self, "_last_stubs", []) if k != caller and k not in keys]
+        if stubs:
+            # the config-off stub stays linked, clearly below the real target
+            self.report["c_calls_stub_demoted"] += 1
+            out += [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.2, 0.2, src_file, line)
+                    for k in stubs]
+        return out
 
     def _resolve_inherit(self, d: dict) -> EdgeRec | None:
         child, name = d["caller_key"], d["name"]
@@ -1604,6 +1962,8 @@ class Linker:
                          if f == fp or k not in self.c_static]
                 if not impls:
                     continue
+                if len(impls) > 1:
+                    impls = [k for k in impls if k not in self.c_stub] or impls
                 if len(impls) == 1:
                     if impls[0] != decl:
                         out.append(EdgeRec(decl, impls[0], "decl_of", "EXTRACTED",

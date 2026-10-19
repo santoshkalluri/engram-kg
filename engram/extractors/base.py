@@ -34,6 +34,7 @@ class RawCall:
     guard: bool = False             # a modifier invocation (linked as `guarded_by`)
     fallback: bool = False          # bare-name guess, dropped if a typed link is found
     types: list | None = None       # Solidity `using for`: [receiver type, arg types...]
+    target: str | None = None       # C: the exact node key meant (one #define of several)
 
 
 @dataclass
@@ -83,6 +84,23 @@ class RawRef:
     file: str = ""
     line: int = 0
     arity: int | None = None        # dispatch: argument count at the call site
+    # C receiver chains (register / dispatch / slotcopy): `stype` is the
+    # declared type of the chain's root variable and `recv` the member hops
+    # after it (`vcpu->arch.cb`: stype kvm_vcpu, recv "arch", field cb);
+    # `base` names the root when it is not a local (a global: its type is
+    # looked up at link time)
+    base: str | None = None
+    value: str | None = None        # static_call: function a key is set to
+    table: str | None = None        # register/dispatch through a function-pointer ARRAY
+    wrap: str | None = None         # dispatch `wrap(name)(...)`: static_call / wrapper macro
+    alt: bool = False               # from a config-alternative macro definition
+    extra: dict | None = None       # slotcopy: the source chain {stype, recv, base}
+    # further kinds (C):
+    #   "slotcopy"     `a->f = b->g;`: slot f (of a's chain) takes slot g's targets
+    #   "gvar"         file-scope `struct stype name`: global variable type
+    #   "static_call"  `static_call_update(KEY, VALUE)` / DEFINE/DECLARE_STATIC_CALL,
+    #                  possibly a template inside a #define (`kvm_x86_{}`)
+    #   "call_wrapper" `#define name(f) static_call(PREFIX##f)`: field = key template
 
 
 @dataclass
