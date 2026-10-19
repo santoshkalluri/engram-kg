@@ -383,3 +383,22 @@ in-process, so calls in a subprocess are never witnessed:
    Example: registry `load` for `_save`.
 3. A decision on whether the gate should carry fixed hard rows next to
    the random sample.
+
+## v10 — fresh gold at 95eecfc: the sample drew two shielded functions
+
+Gold regenerated against `95eecfc` (notes durability, read-only opens,
+tree-sitter receivers, C members; suite 325 tests) in a clean clone;
+previous gold kept as `mutations_ecb942e.json`. Gate result: **F1 0.904,
+FAIL**. Per mutant, 13 of 15 score 1.00 (one at 0.98). The two below the
+floor are `registry.load` and `registry._path`: gold 42, witnessed 241,
+P 0.17 / R 0.98 each. Same cause as v9: `registry.register` runs on every
+build inside `except Exception: pass`, so 241 tests execute these functions
+and only the 42 that read the registry afterwards fail. `engram impact
+registry.load` itself reports 215 of 231 witnessing tests as shielded.
+
+This is not a regression — the predictor is unchanged and the 13 ordinary
+rows are perfect — but it is the third time the random sample decided
+pass/fail. The gate needs a decision (not taken here): gate the witnessed
+set on RECALL (what it promises: a test cannot fail from code it never
+ran) and the guard-aware tier on PRECISION, or pin fixed rows beside the
+sample. The floor is left at 0.95 and the gate is left red on purpose.
