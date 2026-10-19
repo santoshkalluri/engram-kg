@@ -9,6 +9,7 @@ previously-dangling references.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import time
 from pathlib import Path
@@ -78,6 +79,38 @@ def code_fingerprints() -> tuple[str, str]:
     return ex.hexdigest()[:16], ln.hexdigest()[:16]
 
 
+_LORE_KINDS = ("note", "correction")
+
+
+def _stash_lore(store: Store) -> list[dict]:
+    """Recorded notes/corrections with the node key / file they hang on."""
+    qm = ",".join("?" * len(_LORE_KINDS))
+    return [dict(r) for r in store.conn.execute(
+        f"SELECT c.text, c.kind, c.line_start, c.line_end, n.key AS node_key, "
+        f"f.path AS file_path FROM chunks c JOIN files f ON c.file_id = f.id "
+        f"LEFT JOIN nodes n ON c.node_id = n.id WHERE c.kind IN ({qm}) "
+        f"ORDER BY c.id", _LORE_KINDS)]
+
+
+def _restore_lore(store: Store, lore: list[dict]) -> None:
+    """Re-attach stashed lore: to its node when the key still exists, else
+    to its file, else (file gone) parked on any file like a corpus note."""
+    from .store import ChunkRec
+    first = store.conn.execute("SELECT path FROM files ORDER BY id LIMIT 1").fetchone()
+    recs = []
+    for r in lore:
+        nid = store.node_id(r["node_key"]) if r["node_key"] else None
+        path = store.get_nodes([nid])[nid]["file_path"] if nid is not None else None
+        if path is None:                   # file-less node (external, slot) or gone
+            path = (r["file_path"] if store.file_id(r["file_path"]) is not None
+                    else first["path"] if first else None)
+        if path is None:
+            continue                       # empty corpus: nothing to hang it on
+        recs.append(ChunkRec(r["node_key"] if nid is not None else None, path,
+                             r["line_start"], r["line_end"], r["text"], r["kind"]))
+    store.insert_chunks(recs)
+
+
 def build(root: Path, db_path: Path | None = None,
           progress=None, use_git: bool = True) -> BuildStats:
     t0 = time.time()
@@ -93,10 +126,19 @@ def build(root: Path, db_path: Path | None = None,
     # re-extract everything when the extractor code changed, re-link when the
     # linker changed (cold attack 2026-09-30: fixes never reached old maps)
     ex_fp, link_fp = code_fingerprints()
+    current = {f.rel for f in res.files}
+    lore: list[dict] = []
     if store.get_meta("extractor_fingerprint") != ex_fp:
+        # blanking the manifest alone purged nothing: symbols the new code no
+        # longer emits stayed and every chunk was inserted twice. Purge all
+        # that the old code extracted; recorded notes/corrections are lore,
+        # not extraction — set aside and re-attached after re-extraction
+        lore = _stash_lore(store)
+        for path in sorted(old_manifest):
+            store.purge_file(path)
+        stats.files_deleted += len(set(old_manifest) - current)
         old_manifest = {}
     relink = store.get_meta("linker_fingerprint") != link_fp
-    current = {f.rel for f in res.files}
 
     # purge deleted files first
     for gone in sorted(set(old_manifest) - current):
@@ -137,6 +179,8 @@ def build(root: Path, db_path: Path | None = None,
         stats.files_extracted += 1
         if progress and (i + 1) % 50 == 0:
             progress(f"  extracted {i + 1}/{len(res.files)} files")
+    if lore:
+        _restore_lore(store, lore)
 
     if stats.files_extracted or stats.files_deleted or relink:
         if progress:
@@ -151,6 +195,11 @@ def build(root: Path, db_path: Path | None = None,
         graph = Graph(store, eager=True)
         assignment = detect_and_store(store, graph)
         stats.communities = len(set(assignment.values())) if assignment else 0
+        # big maps load lazily at query time (no full adjacency), so overview
+        # cannot compute global PageRank then: store the top of it now
+        top = sorted(graph.global_pagerank().items(), key=lambda kv: -kv[1])[:50]
+        store.set_meta("global_pagerank_top",
+                       json.dumps([[nid, round(sc, 8)] for nid, sc in top]))
     else:
         stats.communities = store.conn.execute(
             "SELECT COUNT(*) c FROM communities").fetchone()["c"]
@@ -173,9 +222,8 @@ def build(root: Path, db_path: Path | None = None,
             fidelity[f.lang] = "tree-sitter"
         else:
             fidelity[f.lang] = "regex"
-    import json as _json
-    store.set_meta("fidelity", _json.dumps(fidelity))
-    store.set_meta("scan_report", _json.dumps(
+    store.set_meta("fidelity", json.dumps(fidelity))
+    store.set_meta("scan_report", json.dumps(
         {"skipped_sensitive": res.skipped_sensitive,
          "skipped_large": res.skipped_large,
          "source": res.source,

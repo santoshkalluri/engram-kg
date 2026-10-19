@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -75,7 +76,8 @@ def test_cli_end_to_end(corpus):
     run = lambda *a: subprocess.run(
         [sys.executable, "-m", "engram", *a], cwd=env_root,
         capture_output=True, text=True, timeout=120,
-        env={"PYTHONPATH": str(Path(__file__).resolve().parent.parent), "PATH": "/usr/bin:/bin"})
+        env={"PYTHONPATH": str(Path(__file__).resolve().parent.parent), "PATH": "/usr/bin:/bin",
+             "ENGRAM_HOME": os.environ["ENGRAM_HOME"]})   # never the real ~/.engram
     r = run("build", ".")
     assert r.returncode == 0, r.stderr
     assert "graph:" in r.stdout

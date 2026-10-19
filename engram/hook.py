@@ -9,6 +9,14 @@ map facts to the agent's context (never to the user's screen).
 Design rules:
   * facts only from a map of THIS code: the repo's own `.engram/engram.db`, or
     a map of another copy that registry.py verified identical file by file
+  * trusted maps only: a `.engram/engram.db` is used only if `engram build`
+    wrote it on this machine (registry record with the same path, root and
+    build time) for the tree it sits in. A map that came with the code (a
+    cloned repo) is never read for facts and its `root` is never handed to
+    git or a rebuild; the agent gets one note per session instead
+  * nothing from a map can start a new line in the agent's context: every
+    field printed is flattened to one line, stripped of control characters
+    and capped
   * no map here: one short note per session instead of silence (a look-alike
     copy's map is checked in the background, and named if it differs)
   * stdlib + sqlite only, read-only, fast (one indexed lookup per name)
@@ -233,30 +241,36 @@ def identifiers(pattern: str) -> list[str]:
 
 # -- map lookup ------------------------------------------------------------------
 
-def find_map(start: str | None, cwd: str | None) -> Path | None:
-    """The `.engram/engram.db` covering the searched path (or the cwd). Several
-    can (a whole-kernel map plus an old `net/sched/.engram`): the most recently
-    BUILT wins, never merely the nearest — a stale sub-map must not answer."""
+def _maps(start: str | None, cwd: str | None) -> tuple[Path | None, Path | None]:
+    """(trusted map to answer from, nearest untrusted map seen) covering the
+    searched path (or the cwd). Several can cover it (a whole-kernel map plus
+    an old `net/sched/.engram`): the most recently BUILT trusted one wins,
+    never merely the nearest — a stale sub-map must not answer."""
     base = Path(cwd or os.getcwd())
     p = Path(start) if start else base
     if not p.is_absolute():
         p = base / p
     p = p.resolve() if p.exists() else p
     best: tuple[float, Path] | None = None
+    untrusted: Path | None = None
+    data = None
     for d in [p] + list(p.parents):
         db = d / ".engram" / "engram.db"
         if db.is_file():
-            try:
-                con = _open(db)
-                try:
-                    built = float(_meta(con, "last_build") or 0)
-                finally:
-                    con.close()
-            except (sqlite3.Error, ValueError):
+            reg = _registry()                  # only imported once a map exists
+            data = reg.load() if data is None else data
+            got = reg.trusted(db, data)
+            if got is None:
+                untrusted = untrusted or db
                 continue
-            if best is None or built > best[0]:
-                best = (built, db)
-    return best[1] if best else None
+            if best is None or got[1] > best[0]:
+                best = (got[1], db)
+    return (best[1] if best else None), untrusted
+
+
+def find_map(start: str | None, cwd: str | None) -> Path | None:
+    """The trusted `.engram/engram.db` covering the searched path (see _maps)."""
+    return _maps(start, cwd)[0]
 
 
 def _registry():
@@ -275,7 +289,9 @@ def _search_dir(where: str | None, cwd: str | None) -> Path:
 
 
 def _ensure_registered(db: Path, built: float) -> None:
-    """Maps built before the registry existed join it the first time they are used."""
+    """Upgrade a trusted map's registry record (anchors chosen by an older
+    rule). Never registers a map that is not already trusted: a map is trusted
+    only once `engram build` on this machine has recorded it."""
     reg = _registry()
     info = reg.load()["maps"].get(str(db.resolve()), {})
     if info.get("built") != built or info.get("anchors_v") != reg.ANCHORS_V:
@@ -285,7 +301,7 @@ def _ensure_registered(db: Path, built: float) -> None:
 def resolve(where: str | None, cwd: str | None):
     """(db, root, built, note): the map to answer from, the root its paths are
     relative to, the staleness clock — or db None and a one-time note."""
-    db = find_map(where, cwd)
+    db, untrusted = _maps(where, cwd)
     if db is not None:
         con = _open(db)
         try:
@@ -299,29 +315,49 @@ def resolve(where: str | None, cwd: str | None):
             pass
         return db, root, built, None
     here = _search_dir(where, cwd)
-    m = _registry().lookup(here)
+    reg = _registry()
+    m = reg.lookup(here)
     if m.kind == "identical":
         return m.db, m.root, m.built, None
+    if untrusted is not None:
+        return None, str(here), 0.0, (f"untrusted:{untrusted}", reg.untrusted_note(untrusted))
     if m.kind == "checking":
         return None, m.root, 0.0, (
             f"checking:{m.root}",
-            f"[engram] No code map for {m.root}. A map of {m.map_root} may be the same "
-            f"code — it is being compared file by file in the background; if identical, "
-            f"its facts appear on later searches here. Exact facts now: "
-            f"`engram build {m.root}`.")
+            f"[engram] No code map for {_clean(m.root)}. A map of {_clean(m.map_root)} may "
+            f"be the same code — it is being compared file by file in the background; if "
+            f"identical, its facts appear on later searches here. Exact facts now: "
+            f"`engram build {shlex.quote(_clean(m.root))}`.")
     if m.kind == "differs":
-        ex = "; ".join(m.examples[:3])
+        ex = _clean("; ".join(m.examples[:3]), 400)
         n = "some files differ" if m.ndiff < 0 else f"{m.ndiff} file(s) differ"
         return None, m.root, 0.0, (
             f"differs:{m.root}",
-            f"[engram] No code map for {m.root}. The closest map ({m.map_root}) is NOT "
-            f"the same code ({n}, e.g. {ex}), so its facts are not used "
-            f"here. For call/impact facts on this copy: `engram build {m.root}`.")
+            f"[engram] No code map for {_clean(m.root)}. The closest map "
+            f"({_clean(m.map_root)}) is NOT the same code ({n}, e.g. {ex}), so its facts "
+            f"are not used here. For call/impact facts on this copy: "
+            f"`engram build {shlex.quote(_clean(m.root))}`.")
     return None, str(here), 0.0, (
         "none",
-        f"[engram] No code map covers {here}, so this search got no map facts "
+        f"[engram] No code map covers {_clean(here)}, so this search got no map facts "
         f"(callers via function pointers / ops tables, impact). To get them: "
         f"`engram build <repo root>`.")
+
+
+_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+
+
+def _clean(value, cap: int = 200) -> str:
+    """One line of plain text from anything a map (or a path) holds: control,
+    line-separator and bidi characters and whitespace runs become one space,
+    capped. Same as registry.clean; kept here so the hook stays import-light."""
+    s = " ".join(_UNSAFE.sub(" ", "" if value is None else str(value)).split())
+    return s if len(s) <= cap else s[:cap - 3] + "..."
+
+
+def _q(value) -> str:
+    """A name as one safe single-quoted shell word (for suggested commands)."""
+    return "'" + _clean(value).replace("'", "'\\''") + "'"
 
 
 def _open(db: Path) -> sqlite3.Connection:
@@ -374,11 +410,11 @@ def facts(con: sqlite3.Connection, name: str, root: str, built: float,
     out = []
     shown = rows[:MAX_DEFS_SHOWN]
     for r in shown:
-        loc = f"{r['path']}:{r['line_start']}" if r["path"] else r["key"]
+        loc = _clean(f"{r['path']}:{r['line_start']}" if r["path"] else r["key"])
         stale = "  [file changed since the map was built]" \
             if r["path"] and _changed_since(root, built, r["path"]) else ""
-        out.append(f"  {r['kind']} {r['key'].split('::', 1)[-1]}  at {loc}"
-                   f"{'  (declaration)' if is_decl(r) else ''}{stale}")
+        out.append(f"  {_clean(r['kind'], 40)} {_clean(str(r['key']).split('::', 1)[-1])}  "
+                   f"at {loc}{'  (declaration)' if is_decl(r) else ''}{stale}")
     if len(rows) > len(shown):
         out.append(f"  ... {len(rows) - len(shown)} more definition(s) of this name "
                    f"(config / per-arch / overload variants)")
@@ -426,19 +462,21 @@ def facts(con: sqlite3.Connection, name: str, root: str, built: float,
         out.append(f"  registered/stored as a function pointer by {len(regs)} "
                    f"({tally(regs)}) — grep for calls will NOT show these:")
         for d in regs[:3]:
-            out.append(f"    {d['src'].split('::', 1)[-1]}  ({d['spath']}:{d['line']})")
+            out.append(f"    {_clean(str(d['src']).split('::', 1)[-1])}  "
+                       f"({_clean(d['spath'])}:{_clean(d['line'], 20)})")
     if exported:
         out.append(f"  referenced at file scope (EXPORT_SYMBOL / file-level table) in "
-                   f"{', '.join(sorted({d['spath'] for d in exported})[:3])}")
+                   f"{', '.join(_clean(p) for p in sorted({str(d['spath']) for d in exported})[:3])}")
     if via_slot:
-        names = sorted({s["slot"] for s in via_slot})
+        names = [_clean(n) for n in sorted({str(s["slot"]) for s in via_slot})]
         out.append(f"  called INDIRECTLY through {', '.join(names[:3])} by {len(via_slot)} "
                    f"site(s) ({tally(via_slot)}) — invisible to grep:")
         for s in sorted(via_slot, key=lambda s: (s["confidence"] != "EXTRACTED", s["src"]))[:3]:
-            out.append(f"    {s['src'].split('::', 1)[-1]}  ({s['spath']}:{s['line']})")
+            out.append(f"    {_clean(str(s['src']).split('::', 1)[-1])}  "
+                       f"({_clean(s['spath'])}:{_clean(s['line'], 20)})")
     if other:
         out.append(f"  other dependents: {len(other)} ({tally(other)}) "
-                   f"[{', '.join(sorted({d['relation'] for d in other}))}]")
+                   f"[{', '.join(_clean(r, 40) for r in sorted({str(d['relation']) for d in other}))}]")
     if not (calls or regs or via_slot or other or exported):
         out.append("  no dependents in the map — NOT proof it is unused "
                    "(see `engram blindspots`)")
@@ -448,12 +486,12 @@ def facts(con: sqlite3.Connection, name: str, root: str, built: float,
                                       d["src"]))[:MAX_EXAMPLES]
     if ex:
         out.append("  e.g. " + "; ".join(
-            f"{d['src'].split('::', 1)[-1]} ({d['spath']}:{d['line']}"
+            f"{_clean(str(d['src']).split('::', 1)[-1])} ({_clean(d['spath'])}:{_clean(d['line'], 20)}"
             f"{', ' + _CONF_WORD[d['confidence']] if d['confidence'] != 'EXTRACTED' else ''})"
             for d in ex))
-    target = rows[0]["key"] if len(rows) > 1 else name
-    out.append(f"  full chain with confidence: engram impact '{target}'   "
-               f"| code + links: engram explain '{target}'")
+    target = _q(rows[0]["key"] if len(rows) > 1 else name)
+    out.append(f"  full chain with confidence: engram impact {target}   "
+               f"| code + links: engram explain {target}")
     return f"{name}\n" + "\n".join(out)
 
 
@@ -505,7 +543,7 @@ def _maybe_refresh(db: Path, root: str, n_files: int, built: float) -> str:
         except OSError:
             return ""
     return (f"(map is older than {len(changed)} changed file(s); facts about them may be "
-            f"stale — rebuild with: engram build {root})")
+            f"stale — rebuild with: engram build {shlex.quote(_clean(root))})")
 
 
 # -- events ------------------------------------------------------------------------
@@ -681,11 +719,17 @@ def post_tool_use(data: dict) -> dict:
                 if header is None:
                     n_files = con.execute("SELECT COUNT(*) FROM files").fetchone()[0]
                     fresh = _maybe_refresh(db, root, n_files, built) if own else ""
-                    origin = (f"engram map of {root}, built" if own else
-                              f"engram map of {_meta(con, 'root')}, verified identical "
-                              f"to this copy ({root}) on")
+                    origin = (f"engram map of {_clean(root)}, built" if own else
+                              f"engram map of {_clean(_meta(con, 'root'))}, verified "
+                              f"identical to this copy ({_clean(root)}) on")
+                    try:
+                        from engram.freshness import staleness
+                        stale = staleness(con)      # "" when the map matches this code
+                    except Exception:
+                        stale = ""
                     header = (f"[{origin} "
-                              f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}] "
+                              f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}"
+                              f"{stale}] "
                               f"Your search finds text; the map below also shows links grep "
                               f"cannot (function pointers, ops tables, overrides) and how "
                               f"sure each is. {fresh}").rstrip()
@@ -719,7 +763,7 @@ def user_prompt_submit(data: dict) -> dict:
     copy = "" if Path(db).resolve().parent.parent == Path(root).resolve() else \
         " — a map of another copy, verified identical file by file"
     return _emit("UserPromptSubmit", (
-        f"[engram] This repo has a code map ({root}, built "
+        f"[engram] This repo has a code map ({_clean(root)}, built "
         f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}{copy}). Before concluding who "
         f"calls / depends on something, check it: `engram impact NAME` (dependents incl. "
         f"function pointers and ops tables, each link labelled certain/likely/ambiguous), "

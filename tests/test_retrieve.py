@@ -45,7 +45,10 @@ def test_render_respects_budget(built):
     _corpus, store, _stats = built
     ans = Retriever(store).query("token validation login session")
     small = ans.render(200)
-    assert len(small) < 200 * 4 * 1.6        # header slack only
+    # header slack only; the one-line map label is header too (at 200 tokens
+    # nothing cuttable is left to absorb it: the first passage always shows)
+    assert ans.map and small.startswith(ans.map)
+    assert len(small) - len(ans.map) < 200 * 4 * 1.6
 
 
 def test_explain_and_path(built):

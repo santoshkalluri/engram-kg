@@ -117,8 +117,10 @@ def impact(store: Store, graph: Graph, name: str, depth: int = 3,
                 f"closest full-text match: {guess} (pass its exact name to analyse it)")
     nid = res.nid
     root = store.get_nodes([nid])[nid]
+    from .freshness import describe as describe_map
     out = [f"IMPACT of {root['key']} "
-           f"({root['kind']}, {root['file_path']}:{root['line_start']})"]
+           f"({root['kind']}, {root['file_path']}:{root['line_start']})",
+           describe_map(store)]
     out.extend(describe(store, res, name))
     rmeta = json.loads(root["meta"]) if root["meta"] else {}
     if rmeta.get("config_stub"):

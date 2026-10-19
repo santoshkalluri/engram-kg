@@ -13,6 +13,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from .freshness import describe as describe_map
 from .graphops import Graph
 from .ids import subtokens
 from .store import Store
@@ -84,9 +85,11 @@ class Answer:
     intent: list[str] = field(default_factory=list)
     status: list[str] = field(default_factory=list)
     note: str = ""
+    map: str = ""             # freshness label (freshness.describe)
 
     def to_json(self) -> str:
         return json.dumps({
+            "map": self.map,
             "question": self.question,
             "seeds": self.seeds,
             "passages": [vars(p) for p in self.passages],
@@ -104,9 +107,12 @@ class Answer:
             status_block = ("\nEPISTEMIC STATUS (treat this answer as leads, "
                             "verify before trusting):\n"
                             + "\n".join(f"  {l}" for l in self.status))
-        # status is part of the budget, not a rider on top of it
-        budget_chars = budget_tokens * CHARS_PER_TOKEN - len(status_block)
+        # status and the map label are part of the budget, not riders on top
+        budget_chars = (budget_tokens * CHARS_PER_TOKEN - len(status_block)
+                        - len(self.map))
         out: list[str] = []
+        if self.map:
+            out.append(self.map)
         if self.note:
             out.append(f"note: {self.note}")
         if self.seeds:
@@ -119,7 +125,7 @@ class Answer:
         if self.cautions:
             out.append("CAUTIONS:")
             out.extend(f"  {c}" for c in self.cautions[:6])
-        used = sum(len(s) for s in out)
+        used = sum(len(s) for s in out) - len(self.map)
         # passages are the payload: they get at least 70% of the budget
         n_shown = 0
         if self.passages:
@@ -261,7 +267,7 @@ class Retriever:
     def query(self, question: str, top_nodes: int = 25,
               max_passages: int = 12) -> Answer:
         started = time.perf_counter()
-        ans = Answer(question)
+        ans = Answer(question, map=describe_map(self.store))
         terms = _query_terms(question)
         if not terms:
             ans.note = "no usable query terms"
@@ -597,7 +603,7 @@ class Retriever:
         nid = res.nid
         r = self.store.get_nodes([nid])[nid]
         rel, ls, le = r["file_path"], r["line_start"], r["line_end"]
-        out = [f"WHY {r['key']}  ({rel}:{ls}-{le})"]
+        out = [f"WHY {r['key']}  ({rel}:{ls}-{le})", describe_map(self.store)]
         out.extend(describe(self.store, res, name))
         if r["meta"]:
             oc = json.loads(r["meta"]).get("observed_calls")
@@ -640,7 +646,7 @@ class Retriever:
             out.append("\ncautions in this code:")
             out.extend(f"  {c}" for c in cautions)
 
-        if len(out) == 1:
+        if len(out) == 2:
             out.append("no recorded history for this symbol "
                        "(not a git repo, or file untracked)")
         return "\n".join(out)
@@ -648,12 +654,24 @@ class Retriever:
     # -- overview (global / abstract questions) ---------------------------------
     def overview(self) -> str:
         s = self.store
-        lines = [f"corpus: {s.node_count()} nodes, {s.edge_count()} edges"]
-        pr = self.graph.global_pagerank()
-        top = sorted(pr.items(), key=lambda kv: -kv[1])[:12]
-        rows = s.get_nodes([n for n, _ in top])
+        lines = [f"corpus: {s.node_count()} nodes, {s.edge_count()} edges",
+                 describe_map(s)]
+        # computed at build time over the full graph (pipeline.build); a lazy
+        # graph has no adjacency to compute it from at query time
+        try:
+            top = [(int(n), float(sc)) for n, sc in
+                   json.loads(s.get_meta("global_pagerank_top") or "null")][:12]
+        except (TypeError, ValueError):
+            top = None
+        if top is None and not self.graph.lazy:
+            pr = self.graph.global_pagerank()
+            top = sorted(pr.items(), key=lambda kv: -kv[1])[:12]
         lines.append("\nCENTRAL (global PageRank):")
-        for nid, score in top:
+        if top is None:
+            lines.append("  not stored in this map and too big to compute live — "
+                         "rebuild with a current engram to get it")
+        rows = s.get_nodes([n for n, _ in top or []])
+        for nid, score in top or []:
             r = rows.get(nid)
             if r:
                 lines.append(f"  {r['key']}  [{r['kind']}]  pr={score:.4f}")
@@ -693,7 +711,7 @@ class Retriever:
         nid = res.nid
         rows = self.store.get_nodes([nid])
         r = rows[nid]
-        out = [f"NODE {r['key']}",
+        out = [f"NODE {r['key']}", describe_map(self.store),
                f"  kind: {r['kind']}   file: {r['file_path']}:{r['line_start']}-{r['line_end']}"]
         out.extend(describe(self.store, res, name))
         if r["signature"]:
@@ -807,6 +825,7 @@ class Retriever:
             missing = a if ra is None else b
             return f"no node matching {missing!r}"
         notes = describe(self.store, ra, a) + describe(self.store, rb, b)
+        label = describe_map(self.store)
         if mode == "auto":
             kinds = {r["kind"] for r in self.store.get_nodes([ra.nid, rb.nid]).values()}
             mode = "calls" if kinds <= self._CALLABLE_KINDS else "any"
@@ -816,10 +835,11 @@ class Retriever:
             chain = self._call_path(ra.nid, rb.nid)
             if chain:
                 return "\n".join([f"call path ({len(chain) - 1} hops, caller -> callee, "
-                                  f"weakest link: {self._weakest(chain)}):"]
+                                  f"weakest link: {self._weakest(chain)}):", label]
                                  + notes + self._render_call_path(chain))
             out = [f"no call path from {a!r} to {b!r} over EXTRACTED/INFERRED links "
-                   f"(followed: calls, slot dispatch, prototypes, macro expansion)"] + notes
+                   f"(followed: calls, slot dispatch, prototypes, macro expansion)",
+                   label] + notes
             amb = self._call_path(ra.nid, rb.nid,
                                   confs=("OBSERVED", "EXTRACTED", "INFERRED", "AMBIGUOUS"))
             if amb:
@@ -839,8 +859,9 @@ class Retriever:
             return "\n".join(out)
         p = self.graph.shortest_path(ra.nid, rb.nid)
         if not p:
-            return "\n".join([f"no path between {a!r} and {b!r}"] + notes)
-        return "\n".join([f"path ({len(p) - 1} hops):"] + notes + self._render_any_path(p))
+            return "\n".join([f"no path between {a!r} and {b!r}", label] + notes)
+        return "\n".join([f"path ({len(p) - 1} hops):", label] + notes
+                         + self._render_any_path(p))
 
     def _render_any_path(self, p: list[int]) -> list[str]:
         rows = self.store.get_nodes(p)

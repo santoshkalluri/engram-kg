@@ -5,6 +5,9 @@ Exposes the graph to any MCP-capable agent:
   engram_explain(name)           -> node card with true-direction edges
   engram_path(a, b, mode)        -> call chain a -> b (or any-relation path)
   engram_overview()              -> central nodes + communities
+
+Only maps built on this machine are used (registry.trusted): a
+`.engram/engram.db` that came with the code gets a one-line refusal.
 """
 
 from __future__ import annotations
@@ -125,15 +128,6 @@ _TOOLS = [
 ]
 
 
-def _nearest_map(start: Path) -> Path | None:
-    cur = start.resolve()
-    for p in (cur, *cur.parents):
-        cand = p / ".engram" / "engram.db"
-        if cand.is_file():
-            return cand
-    return None
-
-
 class McpServer:
     """One server for every session: the map is found per call (from the
     tool's optional `path`, else the server's working directory), so the
@@ -143,26 +137,30 @@ class McpServer:
         self.fixed = Path(db_path) if db_path else None
         self._open: dict[Path, Retriever] = {}
         self._note = ""
+        self._refusal = ""
 
     def _retriever(self, args: dict) -> Retriever | None:
         db = self.fixed
         self._note = ""
+        self._refusal = ""
         if db is None:
+            from . import registry
             where = Path(args.get("path") or ".")
             if not where.is_absolute():
                 where = Path.cwd() / where
             here = where if where.is_dir() else where.parent
-            db = _nearest_map(here)
+            db, untrusted = registry.nearest_map(here)
             if db is None:
                 # another copy's map, only once it is verified identical
-                from . import registry
                 m = registry.lookup(here.resolve())
                 if m.kind == "identical":
                     db = m.db
-                    self._note = (f"[map of {m.map_root}, verified identical to this "
-                                  f"copy ({m.root})]\n")
+                    self._note = (f"[map of {registry.clean(m.map_root)}, verified identical "
+                                  f"to this copy ({registry.clean(m.root)})]\n")
+                elif untrusted is not None:
+                    self._refusal = registry.untrusted_note(untrusted)
                 elif m.kind in ("checking", "differs"):
-                    self._note = (f" A map of {m.map_root} looks like this copy ("
+                    self._note = (f" A map of {registry.clean(m.map_root)} looks like this copy ("
                                   + ("being compared file by file in the background; "
                                      "ask again shortly" if m.kind == "checking" else
                                      ("but " + ("some files differ" if m.ndiff < 0 else
@@ -178,6 +176,8 @@ class McpServer:
         if name not in {t["name"] for t in _TOOLS}:
             raise ValueError(f"unknown tool {name!r}")
         r = self._retriever(args)
+        if r is None and self._refusal:
+            return self._refusal
         if r is None:
             where = args.get("path") or str(Path.cwd())
             return (f"no engram map covers {where}. Build one from the repo root with "

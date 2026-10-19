@@ -12,6 +12,13 @@ kernel version, local edits), those facts would be wrong and stated as fact. So:
   * only a copy verified IDENTICAL is served from the other map. A copy that
     differs gets a one-line "closest map differs in N files — build here".
 
+Trust: a `.engram/engram.db` found on disk is used only when this registry
+holds a record of exactly that map (same path, same root, same build time)
+and its root is the map's own tree. `engram build` on this machine writes the
+record; nothing else does. A map that arrived with the code (a cloned repo)
+is never used, so its contents never reach an agent and its `root` never
+picks what gets run or rebuilt.
+
 stdlib only: the hook imports this module.
 """
 
@@ -20,6 +27,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -81,6 +90,80 @@ def _ro(db: Path) -> sqlite3.Connection:
 def _meta(con: sqlite3.Connection, key: str) -> str | None:
     row = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return row[0] if row else None
+
+
+def registered(db: Path, data: dict | None = None) -> tuple[str, float] | None:
+    """(root, built) of `db` when this machine's registry holds a record of
+    exactly this map: same resolved path, same root, same build time. Only
+    `engram build` here writes such a record."""
+    try:
+        db = Path(db).resolve()
+        info = (load() if data is None else data)["maps"].get(str(db))
+        if not info:
+            return None
+        con = _ro(db)
+        try:
+            root = _meta(con, "root")
+            built = float(_meta(con, "last_build") or 0)
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    # no root row: never trusted, even if registered (the old register-on-first-
+    # use filled in the map's own folder, so a planted db got a matching root free)
+    if not root or root != info.get("root") or built != info.get("built"):
+        return None
+    return root, built
+
+
+def trusted(db: Path, data: dict | None = None) -> tuple[str, float] | None:
+    """(root, built) when `db` may answer for the tree it sits in: registered
+    (see `registered`) AND its root is that tree (`<root>/.engram/engram.db`).
+    A map copied into another tree is not; registry.lookup serves such a copy
+    only after verifying it file by file."""
+    got = registered(db, data)
+    if got is None or not os.path.isabs(got[0]):
+        return None
+    # the folder it was FOUND in, not where a symlink leads: `.engram` (or
+    # engram.db) linked to another tree's map is not this tree's map, while a
+    # tree's own `.engram` linked to another disk still is
+    if os.path.realpath(got[0]) != os.path.realpath(Path(db).parent.parent):
+        return None
+    return got
+
+
+def nearest_map(start: Path) -> tuple[Path | None, Path | None]:
+    """(nearest trusted `.engram/engram.db` covering `start`, nearest map found
+    on the way that is NOT trusted, or None)."""
+    cur = Path(start).resolve()
+    data = None
+    untrusted = None
+    for p in (cur, *cur.parents):
+        cand = p / ".engram" / "engram.db"
+        if cand.is_file():
+            data = load() if data is None else data
+            if trusted(cand, data):
+                return cand, untrusted
+            untrusted = untrusted or cand
+    return None, untrusted
+
+
+_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+
+
+def clean(value, cap: int = 200) -> str:
+    """One line of plain text: control / line-separator / bidi characters and
+    runs of whitespace become single spaces, capped at `cap` characters."""
+    s = " ".join(_UNSAFE.sub(" ", "" if value is None else str(value)).split())
+    return s if len(s) <= cap else s[:cap - 3] + "..."
+
+
+def untrusted_note(db: Path) -> str:
+    """The one line said when a map on disk is not used."""
+    return (f"[engram] The map at {clean(db)} is NOT used: `engram build` on this "
+            f"machine did not write it for this folder (or it changed since), and a map "
+            f"that came with the code could say anything. For map facts, build your "
+            f"own: `engram build {shlex.quote(clean(Path(db).parent.parent))}`.")
 
 
 def map_info(db: Path) -> dict | None:

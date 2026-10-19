@@ -25,6 +25,13 @@ def _meta_json(store: Store, key: str) -> dict:
 def generate(store: Store) -> str:
     out = ["# blindspots (self-audit)", ""]
 
+    # -- map freshness ------------------------------------------------------------
+    # a map built by older engram code answers as confidently as a fresh one
+    from .freshness import describe as describe_map
+    out.append("map freshness:")
+    out.append(f"  {describe_map(store)}")
+    out.append("")
+
     # -- extraction fidelity ----------------------------------------------------
     fidelity = _meta_json(store, "fidelity")
     langs = store.conn.execute(

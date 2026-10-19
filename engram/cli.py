@@ -11,6 +11,9 @@
   engram serve                     MCP stdio server
   engram watch [PATH]              poll for changes, rebuild incrementally
   engram stats                     store statistics
+
+Only maps built on this machine are used (registry.trusted); `--db` is an
+explicit choice and is used as given.
 """
 
 from __future__ import annotations
@@ -26,12 +29,41 @@ from .store import Store
 
 
 def _find_db(start: Path) -> Path | None:
-    cur = start.resolve()
-    for p in (cur, *cur.parents):
-        cand = p / ".engram" / "engram.db"
-        if cand.exists():
-            return cand
-    return None
+    """The nearest TRUSTED map covering `start` (see registry.trusted)."""
+    from . import registry
+    return registry.nearest_map(start)[0]
+
+
+def _set_aside_unregistered(db: Path, root: Path) -> None:
+    """Never build on top of a map this machine did not build: an incremental
+    build keeps the old rows of every unchanged file, so a planted map's facts
+    would survive and then be registered as trusted. Move it (and its ledger)
+    aside and build fresh — also a planted ledger.db with no map beside it. A
+    registered map of ANOTHER tree, or a new map through a symlinked `.engram`
+    (a clone can ship `.engram -> ~`), is refused, never written."""
+    import os
+    from . import registry
+    got = registry.registered(db) if db.exists() else None
+    if got is not None:
+        if os.path.realpath(got[0]) == os.path.realpath(root):
+            return
+        print(f"refusing: {registry.clean(db)} is the map of {registry.clean(got[0])}, "
+              f"not of {registry.clean(root)}; pass another --db", file=sys.stderr)
+        raise SystemExit(1)
+    if db.parent.is_symlink():
+        print(f"refusing: {registry.clean(db.parent)} is a symlink to "
+              f"{registry.clean(os.path.realpath(db.parent))}; for a map stored elsewhere "
+              f"pass --db there explicitly", file=sys.stderr)
+        raise SystemExit(1)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    old = [f for f in (db, Path(f"{db}-wal"), Path(f"{db}-shm"), db.parent / "ledger.db")
+           if f.exists() or f.is_symlink()]
+    for f in old:
+        f.rename(f.with_name(f"{f.name}.untrusted-{stamp}"))
+    if old:
+        print(f"note: {registry.clean(db.parent)} held map files this machine did not "
+              f"build; moved aside (*.untrusted-{stamp}) and building a fresh map",
+              file=sys.stderr)
 
 
 def _copy_db(start: Path) -> Path | None:
@@ -53,8 +85,16 @@ def _copy_db(start: Path) -> Path | None:
 
 
 def _open_store(args) -> Store:
-    db = Path(args.db) if getattr(args, "db", None) else \
-        (_find_db(Path.cwd()) or _copy_db(Path.cwd()))
+    if getattr(args, "db", None):
+        db = Path(args.db)
+    else:
+        from . import registry
+        db, untrusted = registry.nearest_map(Path.cwd())
+        if db is None:
+            db = _copy_db(Path.cwd())
+        if db is None and untrusted is not None:
+            print(registry.untrusted_note(untrusted), file=sys.stderr)
+            raise SystemExit(1)
     if db is None or not db.exists():
         print("no graph found — run `engram build [path]` first", file=sys.stderr)
         raise SystemExit(1)
@@ -179,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"path not found: {root}", file=sys.stderr)
             return 1
         db = Path(args.db) if args.db else default_db_path(root)
+        _set_aside_unregistered(db, root)
         stats = build(root, db, progress=print, use_git=not args.no_git)
         print(stats.summary())
         print(f"db: {db}")
@@ -187,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "watch":
         root = Path(args.path).resolve()
         db = Path(args.db) if args.db else default_db_path(root)
+        _set_aside_unregistered(db, root)
         print(f"watching {root} (ctrl-c to stop)")
         try:
             while True:
