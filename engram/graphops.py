@@ -357,9 +357,17 @@ class Graph:
         return sorted(((n, len(nb)) for n, nb in self.adj.items()),
                       key=lambda t: -t[1])[:k]
 
-    def global_pagerank(self, damping: float = 0.85, max_iter: int = 40) -> dict[int, float]:
+    def global_pagerank(self, damping: float = 0.85, max_iter: int = 20) -> dict[int, float]:
+        """Uniform-restart PageRank over the whole adjacency, by power iteration.
+
+        Not the local-push approximation: with every node seeded, each node's
+        1/N share sits below the push threshold (epsilon * degree) once a map
+        has ~1M nodes, no push happens and every node scores 1/N (the kernel
+        map's CENTRAL listed the first fifty node ids). Twenty iterations bound
+        the error at about 0.85**20 ~ 4%, enough to order a top-k. Empty on a
+        lazy graph (no adjacency): the build stores the top instead.
+        """
         nodes = list(self.adj)
         if not nodes:
             return {}
-        seeds = {n: 1.0 for n in nodes}
-        return self.ppr(seeds, damping, max_iter)
+        return self.ppr_power({n: 1.0 for n in nodes}, damping, max_iter)
