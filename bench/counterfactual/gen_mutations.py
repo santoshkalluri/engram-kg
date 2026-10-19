@@ -24,7 +24,17 @@ POISON = 'raise RuntimeError("engram-counterfactual-mutant")'
 # ERROR = fixture/setup crash: the test still broke because of the mutant.
 # Counting only FAILED undercounts the blast radius (found the hard way:
 # poisoning set_meta = 17 FAILED + 49 ERROR).
-FAIL_RE = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+# Gold ids must live in the same key space as the tracer's `exercises`
+# edges (observe._test_node_key): `f.py::Cls::test[param]` -> `f.py::Cls.test`.
+# The old raw `(\S+)` capture broke on parametrized tests: it cut
+# `test_x[grep -rn ...]` at the first space, giving ids no prediction can
+# ever match (found 2026-10-19: `_strip_wrappers` scored 0.00, every gold
+# id was `...[cat`).
+FAIL_RE = re.compile(r"^(?:FAILED|ERROR) ([^\s:]+\.py)::([^\s\[]+)", re.M)
+
+
+def _node_key(path: str, qual: str) -> str:
+    return f"{path}::{qual.replace('::', '.')}"
 
 
 def candidates(root: Path):
@@ -66,7 +76,10 @@ def failing_tests(root: Path) -> list[str] | None:
             cwd=root, capture_output=True, text=True, timeout=300, env=env)
     except subprocess.TimeoutExpired:
         return None
-    return sorted(set(FAIL_RE.findall(_ANSI_RE.sub("", p.stdout))))
+    # collection errors (`ERROR tests/x.py`, no `::`) yield no id: such a
+    # run executed nothing, so it is discarded rather than turned into gold
+    return sorted({_node_key(f, q)
+                   for f, q in FAIL_RE.findall(_ANSI_RE.sub("", p.stdout))})
 
 
 def main() -> int:

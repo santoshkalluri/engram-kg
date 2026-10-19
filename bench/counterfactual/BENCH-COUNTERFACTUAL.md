@@ -270,3 +270,116 @@ queued).
 - Poison mutations measure reachability blast radius; subtler mutations
   (wrong value, off-by-one) have smaller true radii and are harder —
   the instrument generalizes, scores will drop.
+
+## v9 — 2026-10-19: stale gold again, a fifth instrument defect, and a third failure pattern
+
+**Trigger.** `bench/regress.py` failed its floor: witnessed F1 0.937 on the
+2026-10-01 gold (14 mutants). Per-mutant scoring showed it was staleness,
+not a regression. Recall held at 0.991. Precision fell to 0.896 because the
+gold predated 46 new tests (`test_c_dispatch_gaps.py`, the new
+`test_registry.py` tests): the five foundational mutants (`insert_nodes`,
+`get_meta`, `set_meta`, `upsert_file`, `stabilize_communities`) dropped to
+P 0.77, and `_dependents` to P 0.74. The two recall misses were a renamed
+hook test and `test_cli_end_to_end` (a subprocess; see the end of this
+section). The gold was kept as `mutations_prev_2026-10-19.json`.
+
+Note: that gold had mutants with 153–154 failing tests, yet
+`gen_mutations.py` discards anything above 70. So it was not produced by
+the committed script as-is.
+
+**Instrument defect #5: parametrized test ids.** Regenerating at 17a9513
+gave F1 0.865. Two rows were wrong in the *gold*. pytest reports
+`FAILED tests/test_ledger.py::test_read_parser[cat x.c-expected0]`, and the
+`(\S+)` capture cut it at the first space, giving `...test_read_parser[cat`.
+The tracer keys tests as `tests/test_ledger.py::test_read_parser` (params
+dropped, `::Cls::m` becomes `::Cls.m`; `observe._test_node_key`). No
+prediction could ever match the truncated id: `_strip_wrappers` scored 0.00,
+`_copy_key` 0.83. The suite now has 29 parametrized instances in 3 tests.
+Fix: the harness now emits gold in the tracer's key space. Collection errors
+(no `::`) give no id, so such a run is discarded rather than turned into
+gold. Raw-id run: `gen_2026-10-19_17a9513_rawids.log`.
+
+**Fresh, normalized gold at 17a9513** (`mutations_17a9513.json`; 15
+mutants, gold 1–58 tests, 192 total):
+
+| predictor | P | R | F1 |
+|---|---|---|---|
+| plain witnessed set (the gated tier) | 0.878 | **1.000** | 0.887 |
+| guard-filtered will-fail tier | 0.933 | 0.708 | 0.734 |
+
+13 of 15 rows are at F1 1.00. The gate fails on two rows, both precision:
+
+- `registry._save`: gold 17, witnessed 196 (P 0.09).
+- `hook._strip_wrappers`: gold 1, witnessed 13 (P 0.08).
+
+**Cause: fault-isolated best-effort side effects (a third pattern).**
+Every build ends with `registry.register(db)`, which is documented "Never
+raises: a build must not fail over this" (`except Exception: pass`). Its
+call to `_save` is the only guarded caller. A poisoned `_save` is
+swallowed in all 196 witnessed tests. Only the tests that then *read the
+registry* fail. Hook processing behaves the same way: `_record_reads` runs
+inside `except Exception` (`hook.py:646` at 17a9513, `:684` at ecb942e), so 12 of the 13 tests that
+execute `_strip_wrappers` survive.
+
+v8 said "shielded is not safe": a swallowed failure leaves degraded state
+that downstream code consumes. That held for the build pipeline. Here,
+shielded *is* safe for 179 of 196 tests, because nothing they assert on
+consumes the swallowed effect. Neither tier models this:
+
+- The witnessed set counts every reacher (P 0.09).
+- The guard tier gets P 1.00 but R 0.59. It drops the 7 data-channel
+  failures, e.g. `test_build_registers_the_map`: register swallows the
+  error, then the test reads the empty registry.
+
+The missing knowledge is *which tests consume the swallowed effect*.
+
+A second, smaller defect sits in the predictor's guard flag: it is
+exception-type-blind. `_strip_wrappers`' only caller,
+`reads()` (`hook.py:577` at 17a9513, `:615` at ecb942e), is inside `try: ... except ValueError`. The edge
+is marked guarded, but `RuntimeError` passes straight through. The one
+real failure (`test_read_parser`, which calls `reads()` directly) is
+therefore classed as shielded, and the guard tier scores 0.00 on that row.
+
+Neither was fixed here (`engram/` was out of scope for this pass).
+
+**HEAD moved during the run.** `ecb942e` added 20 tests
+(`tests/test_trust.py`). The 17a9513 gold scored 0.809 on the `ecb942e`
+graph, from the same new-test staleness. The gold was regenerated at
+`ecb942e` (`mutations.json`, `gen_2026-10-19.log`). The changed candidate
+list made seed 23 draw 15 *different* functions (gold 2–54, 181 total):
+
+| predictor (ecb942e, n=15) | P | R | F1 |
+|---|---|---|---|
+| **plain witnessed set** | **0.992** | **0.988** | **0.989** |
+| guard-filtered will-fail tier | 0.667 | 0.457 | 0.497 |
+
+The gate passes: F1 0.989, floor 0.95 unchanged.
+
+**The pass comes from the sample, not a fix.** Poisoning the two
+weak functions directly at `ecb942e` (`mutations_shielded_ecb942e.json`,
+same `poison`/`failing_tests` code) gives:
+
+- `_save`: gold 33, witnessed 214, F1 0.259.
+- `_strip_wrappers`: gold 1, witnessed 19, F1 0.100.
+
+The weakness is still there. With 15 random mutants, whether the gate sees
+it is luck: two shielded-safe rows in a sample pull the mean below 0.95.
+These targeted rows are recorded, but they are *not* in the gated gold.
+Whether to pin them there is a gate-design decision, not made here.
+
+Remaining recall misses are one known blind spot: the tracer is
+in-process, so calls in a subprocess are never witnessed:
+
+- `registry.check`: 2 of 11 tests, through its detached
+  `subprocess.Popen` background check (`registry.py:334`).
+- `test_cli_end_to_end`: runs `python -m engram` as a subprocess.
+
+**Next (pre-registered):**
+
+1. An exception-type-aware guard flag. A `try` only shields
+   `RuntimeError` if a handler is bare, `Exception` or `BaseException`.
+2. An effect-consumer signal. A guarded call is safe for a test only if
+   that test never witnesses a read of what the swallowed callee writes.
+   Example: registry `load` for `_save`.
+3. A decision on whether the gate should carry fixed hard rows next to
+   the random sample.

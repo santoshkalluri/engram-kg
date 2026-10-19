@@ -41,7 +41,8 @@ engram export json|graphml|cypher|dot
 engram observe -- pytest -q       # run anything under the tracer; observed calls
                                   #   flow back into the graph as OBSERVED edges
 engram blindspots                 # self-audit: what the graph does NOT see
-engram serve                      # MCP stdio server (engram_query/explain/path/overview)
+engram serve                      # MCP stdio server: engram_query/explain/why/impact/
+                                  #   path/overview/note/lessons
 engram watch ~/my-project         # poll + incremental rebuild
 ```
 
@@ -92,9 +93,11 @@ none/grep/engram conditions on a contamination-proof corpus) lives in
 `bench/comprehension/`: engram 0.98 vs grep 0.56 vs priors 0.20. A
 *counterfactual* instrument (`bench/counterfactual/`) mutates real
 functions, runs the real suite for causal gold, and asks predictors which
-tests will fail: after one `engram observe` run the impact closure predicts
-the true blast radius at 0.85 recall (priors 0.00, grep 0.01) —
-deterministic predictive test selection from the provenance graph.
+tests will fail: after one `engram observe` run the witnessed tier predicts
+the true blast radius at P 0.99 / R 0.99 on fresh gold (2026-10-19, 15
+mutants; priors 0.00, grep 0.01) — deterministic predictive test selection
+from the provenance graph. Known gap: it over-predicts for best-effort side
+effects whose failures are swallowed (see BENCH-COUNTERFACTUAL.md, v9).
 
 Architectural differences:
 
@@ -143,9 +146,9 @@ call tracer and merges what actually happened into the graph:
   **OBSERVED** — witnessed, not parsed
 - static edges that fired get *confirmed*; edges static analysis could not
   see — `getattr` dispatch, registries, callbacks, duck typing — get
-  *discovered* (self-hosted run on engram's own tests: 101 confirmed,
-  **34 discovered**, 962 calls witnessed)
-- call counts land on nodes (`runtime: called 962x in observed runs`) and in
+  *discovered* (self-hosted run on engram's own 288 tests, 2026-10-19:
+  1374 confirmed, **168 discovered**, 1,677,888 calls witnessed)
+- call counts land on nodes (`runtime: called Nx in observed runs`) and in
   edge weights, so hot paths are queryable
 
 Python-only (the tracer rides `sys.setprofile` inside the observed process);
@@ -232,7 +235,8 @@ incremental rebuilds.
 ## Tests
 
 ```bash
-python -m pytest tests/ -q        # 89 tests, +3 with tree-sitter installed
+python -m pytest tests/ -q        # 288 tests (2026-10-19); 3 skip without
+                                  #   tree-sitter, 6 without git
 python bench/regress.py           # no-degradation gate: rebuilds, traces,
                                   #   and asserts every verified floor
                                   #   (anchors, status, observe magnitudes,

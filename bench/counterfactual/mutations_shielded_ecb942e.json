@@ -1,0 +1,50 @@
+[
+ {
+  "mut_id": "engram/hook.py::_strip_wrappers",
+  "file": "engram/hook.py",
+  "function": "_strip_wrappers",
+  "gold": [
+   "tests/test_ledger.py::test_read_parser"
+  ]
+ },
+ {
+  "mut_id": "engram/registry.py::_save",
+  "file": "engram/registry.py",
+  "function": "_save",
+  "gold": [
+   "tests/test_hook.py::test_direct_callers_unused_names_and_unknown_names",
+   "tests/test_hook.py::test_flags_files_changed_since_the_map_was_built",
+   "tests/test_hook.py::test_mcp_server_starts_anywhere_and_finds_the_map_per_call",
+   "tests/test_hook.py::test_newest_covering_map_wins_over_a_stale_nearer_one",
+   "tests/test_hook.py::test_prompt_hint_once_per_session",
+   "tests/test_hook.py::test_reports_what_grep_cannot_see",
+   "tests/test_ledger.py::test_hook_records_reads_and_coverage_counts_them",
+   "tests/test_outputs.py::test_cli_end_to_end",
+   "tests/test_registry.py::test_a_differing_copy_never_gets_the_other_maps_facts",
+   "tests/test_registry.py::test_a_failed_check_is_never_identical",
+   "tests/test_registry.py::test_a_verified_copy_never_triggers_a_rebuild",
+   "tests/test_registry.py::test_build_registers_the_map",
+   "tests/test_registry.py::test_cli_uses_a_verified_copy_and_refuses_a_differing_one",
+   "tests/test_registry.py::test_copy_edited_after_verification_is_flagged",
+   "tests/test_registry.py::test_deep_start_finds_the_copy_root_not_a_parent",
+   "tests/test_registry.py::test_identical_copy_is_checked_in_background_then_served",
+   "tests/test_registry.py::test_mcp_serves_only_a_verified_copy",
+   "tests/test_registry.py::test_old_registry_entries_are_upgraded_on_use",
+   "tests/test_registry.py::test_own_map_wins_and_the_maps_own_tree_is_never_a_copy",
+   "tests/test_registry.py::test_rebuild_updates_the_registry_entry",
+   "tests/test_registry.py::test_rebuilt_map_invalidates_the_verdict",
+   "tests/test_registry.py::test_registry_file_is_private_to_ENGRAM_HOME",
+   "tests/test_registry.py::test_sample_files_of_another_size_mean_different_at_once",
+   "tests/test_registry.py::test_the_true_twin_is_found_among_look_alikes",
+   "tests/test_registry.py::test_tracked_file_hidden_by_ignore_rules_in_a_plain_copy_counts_as_same",
+   "tests/test_registry.py::test_unreadable_file_counts_as_different",
+   "tests/test_trust.py::test_a_registered_db_without_a_root_row_is_not_trusted",
+   "tests/test_trust.py::test_a_registered_map_whose_root_is_another_tree_is_not_trusted",
+   "tests/test_trust.py::test_build_never_writes_through_a_symlink_into_another_trees_map",
+   "tests/test_trust.py::test_even_a_trusted_map_cannot_start_a_line",
+   "tests/test_trust.py::test_own_build_replaces_the_planted_map_then_facts_appear",
+   "tests/test_trust.py::test_own_map_on_another_disk_through_a_symlink_stays_trusted",
+   "tests/test_trust.py::test_registered_map_keeps_working"
+  ]
+ }
+]

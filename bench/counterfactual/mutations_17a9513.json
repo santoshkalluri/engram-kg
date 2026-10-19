@@ -1,0 +1,299 @@
+[
+ {
+  "mut_id": "engram/registry.py::_save",
+  "file": "engram/registry.py",
+  "function": "_save",
+  "gold": [
+   "tests/test_registry.py::test_a_differing_copy_never_gets_the_other_maps_facts",
+   "tests/test_registry.py::test_a_failed_check_is_never_identical",
+   "tests/test_registry.py::test_a_verified_copy_never_triggers_a_rebuild",
+   "tests/test_registry.py::test_build_registers_the_map",
+   "tests/test_registry.py::test_cli_uses_a_verified_copy_and_refuses_a_differing_one",
+   "tests/test_registry.py::test_copy_edited_after_verification_is_flagged",
+   "tests/test_registry.py::test_deep_start_finds_the_copy_root_not_a_parent",
+   "tests/test_registry.py::test_identical_copy_is_checked_in_background_then_served",
+   "tests/test_registry.py::test_mcp_serves_only_a_verified_copy",
+   "tests/test_registry.py::test_old_registry_entries_are_upgraded_on_use",
+   "tests/test_registry.py::test_rebuild_updates_the_registry_entry",
+   "tests/test_registry.py::test_rebuilt_map_invalidates_the_verdict",
+   "tests/test_registry.py::test_registry_file_is_private_to_ENGRAM_HOME",
+   "tests/test_registry.py::test_sample_files_of_another_size_mean_different_at_once",
+   "tests/test_registry.py::test_the_true_twin_is_found_among_look_alikes",
+   "tests/test_registry.py::test_tracked_file_hidden_by_ignore_rules_in_a_plain_copy_counts_as_same",
+   "tests/test_registry.py::test_unreadable_file_counts_as_different"
+  ]
+ },
+ {
+  "mut_id": "engram/scan.py::_read",
+  "file": "engram/scan.py",
+  "function": "_read",
+  "gold": [
+   "tests/test_registry.py::test_tracked_file_hidden_by_ignore_rules_in_a_plain_copy_counts_as_same",
+   "tests/test_scan.py::test_git_mode_applies_nested_engramignore",
+   "tests/test_scan.py::test_walk_emulation_matches_git_on_random_trees",
+   "tests/test_scan.py::test_walk_mode_follows_gitignore_semantics",
+   "tests/test_scan.py::test_walk_mode_respects_reincluded_root_build"
+  ]
+ },
+ {
+  "mut_id": "engram/retrieve.py::_fuzzy_node",
+  "file": "engram/retrieve.py",
+  "function": "_fuzzy_node",
+  "gold": [
+   "tests/test_attack2.py::test_impact_refuses_fuzzy_matches_and_name_only_languages_are_not_certain",
+   "tests/test_impact_status.py::test_impact_unknown_symbol",
+   "tests/test_names.py::test_fuzzy_fallback_is_labelled",
+   "tests/test_retrieve.py::test_explain_and_path"
+  ]
+ },
+ {
+  "mut_id": "engram/extractors/python_ast.py::visit_Import",
+  "file": "engram/extractors/python_ast.py",
+  "function": "visit_Import",
+  "gold": [
+   "tests/test_anchor.py::test_ambiguous_names_do_not_anchor",
+   "tests/test_anchor.py::test_anchor_definition_passage_is_packed",
+   "tests/test_anchor.py::test_anchor_incoming_edges_are_shown",
+   "tests/test_attack1.py::test_c5_h6_python_shadowing_and_forward_callbacks",
+   "tests/test_attack2.py::test_python_stdlib_builtins_reexports_and_packages",
+   "tests/test_attack3.py::test_python_branches_rebinding_params_externals_siblings",
+   "tests/test_attack3.py::test_python_c3_mixins_rebinding_annotations_variants_star_and_imports",
+   "tests/test_attack3.py::test_python_function_scope_import_alternatives_and_packages",
+   "tests/test_attack3.py::test_round4_mutant_gaps",
+   "tests/test_boundary.py::test_blindspots_report",
+   "tests/test_boundary.py::test_env_vars_attach_to_symbol",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_closure.py::test_anchor_packs_referenced_constants",
+   "tests/test_closure.py::test_module_constants_become_nodes",
+   "tests/test_closure.py::test_unreferenced_constants_stay_out",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_extractors.py::test_python_receiver_aware_calls",
+   "tests/test_graph.py::test_graph_reuses_persisted_adjacency_cache",
+   "tests/test_graph.py::test_ppr_properties",
+   "tests/test_graph.py::test_push_ppr_agrees_with_power_iteration_on_top_nodes",
+   "tests/test_graph.py::test_shortest_path",
+   "tests/test_guarded.py::test_impact_splits_will_fail_from_shielded",
+   "tests/test_impact_status.py::test_impact_depth_limit",
+   "tests/test_impact_status.py::test_impact_unknown_symbol",
+   "tests/test_impact_status.py::test_impact_walks_reverse_closure",
+   "tests/test_impact_status.py::test_query_reports_epistemic_status",
+   "tests/test_lazy_graph.py::test_lazy_matches_eager",
+   "tests/test_lazy_graph.py::test_lazy_top_by_degree_matches",
+   "tests/test_memory.py::test_correction_outranks_ordinary_passages",
+   "tests/test_memory.py::test_lessons_includes_corrections_and_notes",
+   "tests/test_memory.py::test_memory_never_breaks_retrieval",
+   "tests/test_memory.py::test_note_attaches_to_symbol_and_is_retrieved",
+   "tests/test_memory.py::test_query_log_and_feedback",
+   "tests/test_migration.py::test_current_version_open_is_noop",
+   "tests/test_migration.py::test_permissions_hardened",
+   "tests/test_migration.py::test_permissions_repaired_on_reopen",
+   "tests/test_observe_attrib.py::test_exercises_edges_are_transitive",
+   "tests/test_outputs.py::test_export_cypher_escapes",
+   "tests/test_outputs.py::test_export_graphml_is_valid_xml",
+   "tests/test_outputs.py::test_export_json",
+   "tests/test_outputs.py::test_mcp_roundtrip",
+   "tests/test_outputs.py::test_report",
+   "tests/test_outputs.py::test_viz_html",
+   "tests/test_pipeline.py::test_build_and_link",
+   "tests/test_pipeline.py::test_incremental_modify_and_delete",
+   "tests/test_pipeline.py::test_incremental_unchanged",
+   "tests/test_pipeline.py::test_no_sensitive_content_indexed",
+   "tests/test_retrieve.py::test_explain_and_path",
+   "tests/test_retrieve.py::test_overview",
+   "tests/test_retrieve.py::test_query_finds_ground_truth",
+   "tests/test_retrieve.py::test_query_json_shape",
+   "tests/test_retrieve.py::test_query_no_match_is_honest",
+   "tests/test_retrieve.py::test_query_wording_mismatch_still_lands",
+   "tests/test_retrieve.py::test_render_respects_budget"
+  ]
+ },
+ {
+  "mut_id": "engram/retrieve.py::overview",
+  "file": "engram/retrieve.py",
+  "function": "overview",
+  "gold": [
+   "tests/test_boundary.py::test_overview_shows_boundary",
+   "tests/test_retrieve.py::test_overview"
+  ]
+ },
+ {
+  "mut_id": "engram/registry.py::_copy_key",
+  "file": "engram/registry.py",
+  "function": "_copy_key",
+  "gold": [
+   "tests/test_registry.py::test_a_differing_copy_never_gets_the_other_maps_facts",
+   "tests/test_registry.py::test_a_failed_check_is_never_identical",
+   "tests/test_registry.py::test_a_verified_copy_never_triggers_a_rebuild",
+   "tests/test_registry.py::test_cli_uses_a_verified_copy_and_refuses_a_differing_one",
+   "tests/test_registry.py::test_copy_edited_after_verification_is_flagged",
+   "tests/test_registry.py::test_deep_start_finds_the_copy_root_not_a_parent",
+   "tests/test_registry.py::test_identical_copy_is_checked_in_background_then_served",
+   "tests/test_registry.py::test_mcp_serves_only_a_verified_copy",
+   "tests/test_registry.py::test_rebuilt_map_invalidates_the_verdict",
+   "tests/test_registry.py::test_sample_files_of_another_size_mean_different_at_once",
+   "tests/test_registry.py::test_the_true_twin_is_found_among_look_alikes",
+   "tests/test_registry.py::test_tracked_file_hidden_by_ignore_rules_in_a_plain_copy_counts_as_same",
+   "tests/test_registry.py::test_unreadable_file_counts_as_different"
+  ]
+ },
+ {
+  "mut_id": "engram/blindspots.py::_meta_json",
+  "file": "engram/blindspots.py",
+  "function": "_meta_json",
+  "gold": [
+   "tests/test_attack3.py::test_one_failing_file_does_not_kill_the_build",
+   "tests/test_boundary.py::test_blindspots_report"
+  ]
+ },
+ {
+  "mut_id": "engram/extractors/solidity.py::_mask_comments_and_strings",
+  "file": "engram/extractors/solidity.py",
+  "function": "_mask_comments_and_strings",
+  "gold": [
+   "tests/test_attack1.py::test_c4_h3_h4_solidity_concrete_types_overrides_duplicates",
+   "tests/test_attack1.py::test_c4_receivers_aliases_overloads_uppercase",
+   "tests/test_attack1.py::test_super_follows_c3_and_using_for_elementary",
+   "tests/test_attack2.py::test_solidity_overload_slots_bodiless_and_c3_super",
+   "tests/test_attack2.py::test_solidity_types_slots_free_functions_global_using",
+   "tests/test_attack3.py::test_modifiers_inherited_state_vars_and_scoped_using",
+   "tests/test_attack3.py::test_round4_mutant_gaps",
+   "tests/test_attack3.py::test_sol_bare_fallback_respects_imports",
+   "tests/test_attack3.py::test_sol_using_for_picks_by_arg_types_mapping_receivers_and_params",
+   "tests/test_names.py::test_definition_beats_same_named_slot",
+   "tests/test_sol_indirect.py::test_builtins_are_not_call_targets",
+   "tests/test_sol_indirect.py::test_cross_file_inheritance_links",
+   "tests/test_sol_indirect.py::test_impact_of_implementation_reaches_interface_callers",
+   "tests/test_sol_indirect.py::test_interface_calls_reach_implementations_only",
+   "tests/test_sol_indirect.py::test_interface_cast_alone_reaches_slot",
+   "tests/test_sol_indirect.py::test_internal_call_walks_inheritance_chain",
+   "tests/test_sol_indirect.py::test_using_for_library_and_constructor_calls",
+   "tests/test_solidity.py::test_guards_link_to_declared_or_placeholder_modifiers",
+   "tests/test_solidity.py::test_solidity_extractor_models_contract_surface",
+   "tests/test_solidity.py::test_solidity_pipeline_links_boundary_and_cautions"
+  ]
+ },
+ {
+  "mut_id": "engram/extractors/python_ast.py::_module_of",
+  "file": "engram/extractors/python_ast.py",
+  "function": "_module_of",
+  "gold": [
+   "tests/test_anchor.py::test_ambiguous_names_do_not_anchor",
+   "tests/test_anchor.py::test_anchor_definition_passage_is_packed",
+   "tests/test_anchor.py::test_anchor_incoming_edges_are_shown",
+   "tests/test_attack1.py::test_c5_h6_python_shadowing_and_forward_callbacks",
+   "tests/test_attack2.py::test_python_classes_mro_super_overrides_and_external_types",
+   "tests/test_attack2.py::test_python_stdlib_builtins_reexports_and_packages",
+   "tests/test_attack3.py::test_c_warning_text_with_comment_opener_and_py_inconsistent_mro",
+   "tests/test_attack3.py::test_python_branches_rebinding_params_externals_siblings",
+   "tests/test_attack3.py::test_python_c3_mixins_rebinding_annotations_variants_star_and_imports",
+   "tests/test_attack3.py::test_python_function_scope_import_alternatives_and_packages",
+   "tests/test_boundary.py::test_blindspots_report",
+   "tests/test_boundary.py::test_entrypoint_main_guard_and_route",
+   "tests/test_boundary.py::test_env_vars_attach_to_symbol",
+   "tests/test_boundary.py::test_external_deps_and_stdlib_skip",
+   "tests/test_closure.py::test_anchor_packs_referenced_constants",
+   "tests/test_closure.py::test_module_constants_become_nodes",
+   "tests/test_closure.py::test_unreferenced_constants_stay_out",
+   "tests/test_community_stability.py::test_incremental_build_keeps_existing_community_ids_and_labels",
+   "tests/test_extractors.py::test_python_receiver_aware_calls",
+   "tests/test_extractors.py::test_python_self_and_inheritance",
+   "tests/test_graph.py::test_graph_reuses_persisted_adjacency_cache",
+   "tests/test_graph.py::test_ppr_properties",
+   "tests/test_graph.py::test_push_ppr_agrees_with_power_iteration_on_top_nodes",
+   "tests/test_graph.py::test_shortest_path",
+   "tests/test_guarded.py::test_impact_splits_will_fail_from_shielded",
+   "tests/test_impact_status.py::test_impact_depth_limit",
+   "tests/test_impact_status.py::test_impact_unknown_symbol",
+   "tests/test_impact_status.py::test_impact_walks_reverse_closure",
+   "tests/test_impact_status.py::test_query_reports_epistemic_status",
+   "tests/test_lazy_graph.py::test_lazy_matches_eager",
+   "tests/test_lazy_graph.py::test_lazy_top_by_degree_matches",
+   "tests/test_memory.py::test_correction_outranks_ordinary_passages",
+   "tests/test_memory.py::test_lessons_includes_corrections_and_notes",
+   "tests/test_memory.py::test_memory_never_breaks_retrieval",
+   "tests/test_memory.py::test_note_attaches_to_symbol_and_is_retrieved",
+   "tests/test_memory.py::test_query_log_and_feedback",
+   "tests/test_migration.py::test_current_version_open_is_noop",
+   "tests/test_migration.py::test_permissions_hardened",
+   "tests/test_migration.py::test_permissions_repaired_on_reopen",
+   "tests/test_observe_attrib.py::test_exercises_edges_are_transitive",
+   "tests/test_outputs.py::test_export_cypher_escapes",
+   "tests/test_outputs.py::test_export_graphml_is_valid_xml",
+   "tests/test_outputs.py::test_export_json",
+   "tests/test_outputs.py::test_mcp_roundtrip",
+   "tests/test_outputs.py::test_report",
+   "tests/test_outputs.py::test_viz_html",
+   "tests/test_pipeline.py::test_build_and_link",
+   "tests/test_pipeline.py::test_incremental_modify_and_delete",
+   "tests/test_pipeline.py::test_incremental_unchanged",
+   "tests/test_pipeline.py::test_no_sensitive_content_indexed",
+   "tests/test_py_refs.py::test_callbacks_tables_and_bound_methods",
+   "tests/test_retrieve.py::test_explain_and_path",
+   "tests/test_retrieve.py::test_overview",
+   "tests/test_retrieve.py::test_query_finds_ground_truth",
+   "tests/test_retrieve.py::test_query_json_shape",
+   "tests/test_retrieve.py::test_query_no_match_is_honest",
+   "tests/test_retrieve.py::test_query_wording_mismatch_still_lands",
+   "tests/test_retrieve.py::test_render_respects_budget"
+  ]
+ },
+ {
+  "mut_id": "engram/report.py::generate",
+  "file": "engram/report.py",
+  "function": "generate",
+  "gold": [
+   "tests/test_outputs.py::test_report"
+  ]
+ },
+ {
+  "mut_id": "engram/retrieve.py::_best_node",
+  "file": "engram/retrieve.py",
+  "function": "_best_node",
+  "gold": [
+   "tests/test_memory.py::test_correction_outranks_ordinary_passages",
+   "tests/test_memory.py::test_note_attaches_to_symbol_and_is_retrieved"
+  ]
+ },
+ {
+  "mut_id": "engram/observe.py::run_observed",
+  "file": "engram/observe.py",
+  "function": "run_observed",
+  "gold": [
+   "tests/test_guarded.py::test_impact_splits_will_fail_from_shielded",
+   "tests/test_observe.py::test_observe_confirms_static_edges",
+   "tests/test_observe.py::test_observe_discovers_dynamic_dispatch",
+   "tests/test_observe.py::test_observe_failing_command_propagates_exit",
+   "tests/test_observe.py::test_tracer_ignores_files_outside_root",
+   "tests/test_observe_attrib.py::test_exercises_edges_are_transitive"
+  ]
+ },
+ {
+  "mut_id": "engram/linker.py::static_targets",
+  "file": "engram/linker.py",
+  "function": "static_targets",
+  "gold": [
+   "tests/test_c_dispatch_gaps.py::test_d6_no_registers_from_array_size_or_static_call_keys",
+   "tests/test_c_dispatch_gaps.py::test_g1_static_call_wrappers_dispatch_to_typed_slot",
+   "tests/test_c_dispatch_gaps.py::test_g1_wrapper_fallback_without_header",
+   "tests/test_c_dispatch_gaps.py::test_g4_impact_slot_hops_are_transparent",
+   "tests/test_c_dispatch_gaps.py::test_g4_path_follows_call_direction_only"
+  ]
+ },
+ {
+  "mut_id": "engram/hook.py::_strip_wrappers",
+  "file": "engram/hook.py",
+  "function": "_strip_wrappers",
+  "gold": [
+   "tests/test_ledger.py::test_read_parser"
+  ]
+ },
+ {
+  "mut_id": "engram/gitmine.py::symbol_log",
+  "file": "engram/gitmine.py",
+  "function": "symbol_log",
+  "gold": [
+   "tests/test_history.py::test_why_command"
+  ]
+ }
+]
