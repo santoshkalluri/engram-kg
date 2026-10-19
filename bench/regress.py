@@ -2,7 +2,7 @@
 """The no-degradation gate. Run after ANY change: `python bench/regress.py`.
 
 Locks in floors from the verified 2026-07-07 results. Every check is
-deterministic (no LLM calls) and runs in ~2 minutes:
+deterministic (no LLM calls) and runs in ~4 minutes:
 
   1. test suite green
   2. fresh build + traced observe run succeed; runtime layer yields
@@ -117,7 +117,7 @@ def main() -> int:
         stale = n < len(muts)
         check("witnessed F1 >= 0.95", f1 >= 0.95,
               f"F1={f1:.3f} on {n}/{len(muts)} mutants"
-              + (" — GOLD MAY BE STALE, regenerate" if stale or f1 < 0.95 else ""))
+              + (" — below floor: regenerate gold if the code changed since it was generated, else this is a regression" if stale or f1 < 0.95 else ""))
     store.conn.close()
 
     print()

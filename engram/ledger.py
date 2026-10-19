@@ -58,7 +58,14 @@ def ledger_path(map_db: Path) -> Path:
 
 
 def open_ledger(map_db: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(ledger_path(map_db), timeout=5)
+    path = ledger_path(map_db)
+    # owner-only like engram.db: it records what the agent read and asked
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    con = sqlite3.connect(path, timeout=5)
     con.row_factory = sqlite3.Row
     con.executescript(_SCHEMA)
     return con

@@ -35,11 +35,16 @@ class Resolution:
     others: list[int] = field(default_factory=list)   # other exact candidates, ranked
 
 
+_CODE_TIER = 1                  # 0 = definitions, 1 = struct members: both are code
+
+
 def _tier(kind: str) -> int:
     if kind in BOUNDARY_KINDS:
-        return 2
+        return 3
     if kind in NON_CODE_KINDS:
-        return 1
+        return 2
+    if kind == "member":
+        return 1              # `explain init`: the function, not struct X's .init field
     return 0
 
 
@@ -124,13 +129,13 @@ def resolve(store, name: str, fuzzy=None) -> Resolution | None:
 
     rows = store.conn.execute(_SELECT + "WHERE n.name = ?", (q,)).fetchall()
     how = "exact-name"
-    if not any(_tier(r["kind"]) == 0 for r in rows) and "::" not in q:
+    if not any(_tier(r["kind"]) <= _CODE_TIER for r in rows) and "::" not in q:
         # dotted module paths: `memehound.pulsecheck.run_check`,
         # `pulsecheck.run_check`, `memehound.pulsecheck` (Python-style names)
         dotted = _dotted_module_matches(store, q)
         if dotted:
             rows, how = dotted + rows, "module-path"
-    if not any(_tier(r["kind"]) == 0 for r in rows):
+    if not any(_tier(r["kind"]) <= _CODE_TIER for r in rows):
         # no code definition carries this exact name: a qualified match
         # ("Vault.take" -> src/Vault.sol::Vault.take) beats a slot/doc node
         leaf = q.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
@@ -139,7 +144,7 @@ def resolve(store, name: str, fuzzy=None) -> Resolution | None:
             qual = [r for r in cand
                     if r["key"].endswith("::" + q) or r["key"].endswith("/" + q)
                     or r["key"].endswith("." + q)]
-            if any(_tier(r["kind"]) == 0 for r in qual) or not rows:
+            if any(_tier(r["kind"]) <= _CODE_TIER for r in qual) or not rows:
                 rows, how = qual + rows, "qualified"
     if rows:
         ranked = _rank(store, rows)

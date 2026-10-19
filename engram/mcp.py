@@ -169,7 +169,7 @@ class McpServer:
         if db is None or not db.is_file():
             return None
         if db not in self._open:
-            self._open[db] = Retriever(Store(db))
+            self._open[db] = Retriever(Store(db, readonly=True))   # reads never write
         return self._open[db]
 
     def _call_tool(self, name: str, args: dict) -> str:
@@ -202,8 +202,13 @@ class McpServer:
             return r.overview()
         if name == "engram_note":
             from .memory import add_note
-            key = add_note(r.store, args["text"], args.get("about"),
-                           "correction" if args.get("correction") else "note")
+            # the only writing tool: its own short-lived read-write store
+            ws = Store(r.store.db_path)
+            try:
+                key = add_note(ws, args["text"], args.get("about"),
+                               "correction" if args.get("correction") else "note")
+            finally:
+                ws.close()
             return f"recorded{' on ' + key if key else ''}"
         if name == "engram_lessons":
             from .memory import lessons

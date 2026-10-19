@@ -35,6 +35,8 @@ class RawCall:
     fallback: bool = False          # bare-name guess, dropped if a typed link is found
     types: list | None = None       # Solidity `using for`: [receiver type, arg types...]
     target: str | None = None       # C: the exact node key meant (one #define of several)
+    bare: bool = False              # AST-certain plain `f()` (no receiver): set only by
+                                    # extractors that can tell it from `x.f()`
 
 
 @dataclass
@@ -45,6 +47,8 @@ class RawImport:
     alias: str | None = None
     line: int = 0
     relative_level: int = 0         # from ..x import y -> 2
+    reexport: list | None = None    # JS/TS `export ... from`: [[name, exported as], ...];
+                                    # [["*", "*"]] for `export * from` (barrel files)
 
 
 @dataclass

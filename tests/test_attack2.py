@@ -444,7 +444,7 @@ def test_impact_refuses_fuzzy_matches_and_name_only_languages_are_not_certain(tm
         }
     """})
     assert "impact not computed" in impact(s, Graph(s), "try to u64")
-    confs = {c for _d, _r, c in _out(s, "m.rs::to_u64", ("calls",))}
-    assert confs == {"AMBIGUOUS"}, confs                  # two same-named candidates
+    confs = {c for _d, _r, c in _out(s, "m.rs::U192.to_u64", ("calls",))}
+    assert confs == {"EXTRACTED"}, confs   # self. inside impl U192: receiver type known
     one = _corpus(tmp_path / "one", {"n.rs": "fn helper() -> u8 {\n    1\n}\nfn main() {\n    helper();\n}\n"})
     assert _out(one, "n.rs::main", ("calls",)) == {("n.rs::helper", "calls", "INFERRED")}

@@ -266,4 +266,10 @@ def observe(store: Store, root: Path, cmd: list[str]) -> tuple[int, dict]:
     stats = ingest(store, pairs) if pairs else {"pairs": 0}
     stats["exercises_edges"] = ingest_tested(store, tested) if tested else 0
     stats["traced_paths"] = ingest_paths(store, tpairs) if tpairs else 0
+    if pairs:
+        # observed edges changed the graph: refresh the adjacency cache here,
+        # since reading a map never writes it
+        from .graphops import LAZY_EDGE_THRESHOLD, Graph
+        if store.edge_count() <= LAZY_EDGE_THRESHOLD:
+            Graph(store, eager=True, use_cache=False).save_cache(store)
     return code, stats

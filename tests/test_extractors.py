@@ -136,3 +136,36 @@ def test_regexlang_go():
 def test_node_key_format():
     assert node_key("a/b.py", "C.m") == "a/b.py::C.m"
     assert node_key("d.md", anchor="intro") == "d.md#intro"
+
+
+def test_regex_floor_go_calls_are_never_certain(tmp_path, monkeypatch):
+    """Without tree-sitter the regex floor cannot tell `f()` from `x.f()`:
+    the Go same-package rule (EXTRACTED) must not fire on its calls."""
+    import textwrap
+    from engram.extractors import treesitter
+    from engram.pipeline import build
+    from engram.store import Store
+    monkeypatch.setattr(treesitter, "AVAILABLE", False)
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "a.go").write_text(textwrap.dedent("""
+        package app
+
+        func Run(c *Cmd) {
+            c.Flagset()
+            helperFn()
+        }
+    """))
+    (tmp_path / "b.go").write_text(textwrap.dedent("""
+        package app
+
+        type Cmd struct{}
+
+        func (c *Cmd) Flagset() {}
+
+        func helperFn() {}
+    """))
+    build(tmp_path, use_git=False)
+    s = Store(tmp_path / ".engram" / "engram.db")
+    confs = {r[0] for r in s.conn.execute(
+        "SELECT e.confidence FROM edges e WHERE e.relation='calls'")}
+    assert confs and "EXTRACTED" not in confs, confs

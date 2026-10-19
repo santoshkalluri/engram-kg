@@ -196,8 +196,11 @@ def register(db: Path) -> None:
             return
         with _locked():
             data = load()
+            changed = _forget_missing(data)      # prune deleted maps on every build
             if data["maps"].get(str(db)) != info:
                 data["maps"][str(db)] = info
+                changed = True
+            if changed:
                 _save(data)
     except Exception:
         pass

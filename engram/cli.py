@@ -84,7 +84,11 @@ def _copy_db(start: Path) -> Path | None:
     return None
 
 
-def _open_store(args) -> Store:
+# commands that write to the map; every other command opens it readonly
+_WRITE_CMDS = {"note", "feedback", "observe"}
+
+
+def _open_store(args, readonly: bool = True) -> Store:
     if getattr(args, "db", None):
         db = Path(args.db)
     else:
@@ -98,7 +102,7 @@ def _open_store(args) -> Store:
     if db is None or not db.exists():
         print("no graph found — run `engram build [path]` first", file=sys.stderr)
         raise SystemExit(1)
-    return Store(db)
+    return Store(db, readonly=readonly)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -249,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         serve(Path(args.db) if getattr(args, "db", None) else None)
         return 0
 
-    store = _open_store(args)
+    store = _open_store(args, readonly=args.cmd not in _WRITE_CMDS)
     out_dir = store.db_path.parent
 
     if args.cmd == "query":
@@ -268,18 +272,30 @@ def main(argv: list[str] | None = None) -> int:
         print(impact(store, Graph(store), args.name, depth=args.depth))
     elif args.cmd == "note":
         from .memory import add_note
-        key = add_note(store, args.text, args.about,
-                       "correction" if args.correction else "note")
+        try:
+            key = add_note(store, args.text, args.about,
+                           "correction" if args.correction else "note")
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            store.close()
+            return 1
         print(f"recorded{' on ' + key if key else ''}")
     elif args.cmd == "feedback":
         from .memory import add_note, set_outcome
+        key = None
+        if args.outcome == "corrected" and args.note:
+            try:      # a bad --about must leave nothing recorded
+                key = add_note(store, args.note, args.about, "correction")
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                store.close()
+                return 1
         row = set_outcome(store, args.outcome)
         if row is None:
             print("no queries logged yet", file=sys.stderr)
         else:
             print(f"marked #{row['id']} ({row['question'][:60]!r}) {args.outcome}")
-        if args.outcome == "corrected" and args.note:
-            key = add_note(store, args.note, args.about, "correction")
+        if key is not None:
             print(f"correction recorded{' on ' + key if key else ''}")
     elif args.cmd == "lessons":
         from .memory import lessons

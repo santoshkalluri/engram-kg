@@ -5,6 +5,7 @@ lookups, fast). Conservative by design: unique matches or nothing.
 Confidence policy
 - import-guided call to a symbol that exists in the target file  -> EXTRACTED 1.0
 - self./typed-receiver method on a class found in scope          -> EXTRACTED 1.0
+- Go bare call to a function of the caller's own package (dir)   -> EXTRACTED 1.0
 - bare-name call, unique global definition                       -> INFERRED 0.8
 - bare-name call, few candidates, one in the same directory      -> INFERRED 0.6
 - doc path link to an existing file                              -> EXTRACTED 1.0
@@ -59,6 +60,14 @@ _SOL_CATS = (("uint", re.compile(r"uint\d*")), ("int", re.compile(r"int\d*")),
              ("address", re.compile(r"address(?:payable)?")), ("bool", re.compile(r"bool")),
              ("string", re.compile(r"string")), ("mapping", re.compile(r"mapping")))
 
+
+# tree-sitter languages whose calls carry an import-guided `module` or a
+# receiver `cls` (extractors/treesitter.py); everything they cannot place
+# falls back to the bare-name rules
+_RECV_FAMS = ("js", "go", "rs", "java")
+_RS_EXTERNAL = ("std", "core", "alloc")
+_JS_EXT_SWAP = {".js": (".ts", ".tsx", ".d.ts"), ".jsx": (".tsx",), ".mjs": (".mts",),
+                ".cjs": (".cts",)}
 
 _FAMILIES = {
     "js": (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"),
@@ -317,10 +326,13 @@ class Linker:
         self._sol_fallbacks: list = []
         self._sol_typed_sites: set = set()
         self.py_reexports: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+        self.js_reexports: dict[str, list] = defaultdict(list)   # barrel `export ... from`
         for kind, d in all_refs:              # pass 1: imports (calls need the import graph)
             if kind == "import" and d.get("file", "").endswith((".py", ".pyi")) and d.get("symbol"):
                 self.py_reexports[d["file"]][d.get("alias") or d["symbol"]].append(
                     (d.get("module") or "", d["symbol"], d.get("relative_level", 0)))
+            if kind == "import" and d.get("reexport"):
+                self.js_reexports[d["file"]].append((d["module"], d["reexport"]))
             if kind == "import":
                 for e in self._resolve_import(d):
                     edges.append(e)
@@ -459,6 +471,18 @@ class Linker:
                                    src_file, d.get("line", 0)))
             return out
         else:
+            fam = _family(src_file)
+            if fam == "go":
+                got = self._go_import_edges(src_file, module, d)
+                if got is not None:
+                    return got
+            elif fam in ("rs", "java"):
+                hit = self._rs_import_file(module, src_file) if fam == "rs" \
+                    else self._java_import_file(module)
+                if hit and hit != src_file and hit in self.file_keys:
+                    self.report["imports_internal"] += 1
+                    return [EdgeRec(src_file, hit, "imports", "EXTRACTED", 1.0, 1.0,
+                                    src_file, d.get("line", 0))]
             target = self._resolve_pathish(module, src_file)
         if target and target != src_file and target in self.file_keys:
             self.report["imports_internal"] += 1
@@ -475,7 +499,11 @@ class Linker:
         if src_file.endswith((".py", ".pyi")):
             if not d.get("relative_level") and module:
                 top = module.split(".")[0]
-                if top and top not in _STDLIB:
+                if top in _STDLIB:
+                    # the language's own library: a boundary, not a failure
+                    self.report["imports_stdlib"] += 1
+                    return []
+                if top:
                     pkg = top
                 if pkg and any(m == top or m.endswith("." + top) for m in self.py_modules):
                     # the repo HAS modules of that name (just not uniquely
@@ -497,9 +525,15 @@ class Linker:
                 pkg = module.split("/")[0]
         elif src_file.endswith(".rs"):
             top = module.split("::")[0]
-            if top and top not in ("crate", "self", "super", "std", "core", "alloc"):
+            if top in _RS_EXTERNAL:
+                self.report["imports_stdlib"] += 1
+                return []
+            if top and top not in ("crate", "self", "super"):
                 pkg = top
         elif src_file.endswith(".go"):
+            if module and "." not in module.split("/")[0]:
+                self.report["imports_stdlib"] += 1   # `fmt`, `net/http`
+                return []
             if "." in module.split("/")[0]:      # domain-style import path
                 pkg = module
         if not pkg:
@@ -529,6 +563,11 @@ class Linker:
                            ".rb", ".lua", ".sol", "/index.js", "/index.ts", "/index.tsx"):
                 if cand + suffix in self.files:
                     return cand + suffix
+            # ESM TypeScript imports the COMPILED name: `./schemas.js` is schemas.ts
+            stem, ext = posixpath.splitext(cand)
+            for alt in _JS_EXT_SWAP.get(ext, ()):
+                if stem + alt in self.files:
+                    return stem + alt
             return None
         if fam == "js" and "/" not in spec.lstrip("@").split("/", 1)[-1] and not spec.startswith("/"):
             return None                           # 'events', '@scope/pkg': a package
@@ -547,6 +586,401 @@ class Linker:
             return hits[0]
         return None
 
+    # -- receiver-aware calls: Go / JS / TS / Rust / Java / Kotlin ---------------
+    def _repo_root(self) -> str | None:
+        """The repo root, for go.mod / package.json. The build records the
+        `root` meta only AFTER linking, so a first build falls back to the
+        default map location (<root>/.engram/engram.db), checked against a
+        file the map holds."""
+        import os
+        root = self.store.get_meta("root")
+        if root:
+            return root
+        db = getattr(self.store, "db_path", None)
+        if db is not None and db.parent.name == ".engram":
+            cand = str(db.parent.parent)
+            probe = next(iter(sorted(self.files)), None)
+            if probe and os.path.isfile(os.path.join(cand, probe)):
+                return cand
+        return None
+
+    def _recv_edges(self, caller: str, hits: list[str], exact: bool,
+                    src_file: str, line: int) -> list[EdgeRec]:
+        """One target -> EXTRACTED (or INFERRED through a guessed path);
+        several (build-tag variants, star re-exports) -> AMBIGUOUS each."""
+        hits = sorted(set(hits))
+        if len(hits) > 1:
+            self.report["calls_ambiguous"] += 1
+            return [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.4, 0.4, src_file, line)
+                    for k in hits if k != caller]
+        self.report["calls_resolved"] += 1
+        if hits[0] == caller:
+            return []                         # recursion: resolved, no edge
+        conf, score = ("EXTRACTED", 1.0) if exact else ("INFERRED", 0.8)
+        return [EdgeRec(caller, hits[0], "calls", conf, score, score, src_file, line)]
+
+    def _resolve_recv_call(self, d: dict, fam: str) -> list[EdgeRec] | None:
+        """Import-guided (`module`) or receiver-typed (`cls`) call of a
+        tree-sitter language. None = not placed; the caller falls back to the
+        bare-name rules. [] with `calls_external` = outside the repo."""
+        caller, name = d["caller_key"], d["name"]
+        src_file, line = d.get("file", ""), d.get("line", 0)
+        module, cls = d.get("module"), d.get("cls")
+        if module:
+            if fam == "js":
+                target = self._resolve_pathish(module, src_file)
+                if target is None:
+                    if self._js_outside(module):
+                        self.report["calls_external"] += 1
+                        return []
+                    return None
+                exact = not self._pathish_guess
+                hits = self._js_find(target, name, cls, 4)
+            elif fam == "go":
+                pkg, exact = self._go_pkg_dir(module)
+                if pkg is None:
+                    if exact is None:             # stdlib / third-party package
+                        self.report["calls_external"] += 1
+                        return []
+                    return None
+                hits = [f"{f}::{name}" for f in self._go_pkg_files(pkg, src_file)
+                        if f"{f}::{name}" in self.node_keys]
+            elif fam == "rs":
+                hits, exact = self._rs_find(module, name, src_file)
+                if hits is None:
+                    self.report["calls_external"] += 1
+                    return []
+            else:
+                hits, exact = self._java_find(module, cls, name)
+                if hits is None:
+                    self.report["calls_external"] += 1
+                    return []
+            return self._recv_edges(caller, hits, exact, src_file, line) if hits else None
+        # receiver class: `this.f()`, Rust `self.f()` / `Self::f()`, Go `s.f()`
+        # on the method receiver, Java `Cls.f()` / implicit-this `f()`
+        local = f"{src_file}::{cls}.{name}"
+        if local in self.node_keys:
+            return self._recv_edges(caller, [local], True, src_file, line)
+        src_dir = posixpath.dirname(src_file)
+        if fam == "go":
+            # Go methods live in the receiver type's package = this directory
+            hits = [f"{f}::{cls}.{name}" for f in self._go_pkg_files(src_dir, src_file)
+                    if f"{f}::{cls}.{name}" in self.node_keys]
+            return self._recv_edges(caller, hits, True, src_file, line) if hits else None
+        if fam == "java":
+            # same package needs no import: `Helper.run()` -> ./Helper.java
+            for ext in (".java", ".kt"):
+                k = f"{posixpath.join(src_dir, cls)}{ext}::{cls}.{name}"
+                if k in self.node_keys:
+                    return self._recv_edges(caller, [k], True, src_file, line)
+        tail = f"::{cls}.{name}"
+        hits = [k for k in self.by_name.get(name, ()) if k.endswith(tail)]
+        if len(hits) == 1:
+            # a same-named class elsewhere: the right one only if names are unique
+            return self._recv_edges(caller, hits, False, src_file, line)
+        return None
+
+    # JS / TS
+    def _js_outside(self, spec: str) -> bool:
+        """A bare specifier of a package that is not part of this repo."""
+        if spec.startswith((".", "/")):
+            return False
+        parts = spec.split("/")
+        pkg = "/".join(parts[:2]) if spec.startswith("@") else parts[0]
+        if pkg in self._js_workspace():
+            return False                      # a workspace package: ours, unplaced
+        return f"ext::{pkg}" in self.ext_nodes or pkg.startswith("node:")
+
+    def _js_workspace(self) -> set[str]:
+        got = getattr(self, "_js_ws", None)
+        if got is not None:
+            return got
+        import os
+        names: set[str] = set()
+        root = self._repo_root()
+        for f in sorted(self.files):
+            if root and posixpath.basename(f) == "package.json" and "node_modules" not in f:
+                try:
+                    with open(os.path.join(root, f), encoding="utf-8") as fh:
+                        n = json.load(fh).get("name")
+                except (OSError, ValueError, AttributeError):
+                    continue
+                if isinstance(n, str):
+                    names.add(n)
+        self._js_ws = names
+        return names
+
+    def _js_find(self, file: str, name: str, cls: str | None, depth: int) -> list[str]:
+        """`name` (or `cls.name`) defined in `file`, else followed through the
+        file's `export ... from` re-exports (barrel index files)."""
+        key = f"{file}::{cls}.{name}" if cls else f"{file}::{name}"
+        if key in self.node_keys:
+            return [key]
+        if depth == 0:
+            return []
+        want = cls or name
+        out: list[str] = []
+        for spec, names in self.js_reexports.get(file, ()):
+            for orig, exported in names:
+                if orig != "*" and exported != want:
+                    continue
+                target = self._resolve_pathish(spec, file)
+                if not target or target == file:
+                    continue
+                if orig == "*":                   # `export * from`: same name there
+                    out += self._js_find(target, name, cls, depth - 1)
+                elif cls:                         # `export {Impl as Cls}`
+                    out += self._js_find(target, name, orig, depth - 1)
+                else:                             # `export {impl as name}`
+                    out += self._js_find(target, orig, None, depth - 1)
+        return out
+
+    # Go
+    def _go_dirs(self) -> dict[str, list[str]]:
+        got = getattr(self, "_go_dir_files", None)
+        if got is None:
+            got = defaultdict(list)
+            for f in sorted(self.files):
+                if f.endswith(".go"):
+                    got[posixpath.dirname(f)].append(f)
+            self._go_dir_files = got
+        return got
+
+    def _go_pkg_files(self, pkg_dir: str, src_file: str) -> list[str]:
+        """The package's files; `_test.go` files only for a test caller
+        (production code cannot see them)."""
+        files = self._go_dirs().get(pkg_dir, [])
+        if src_file.endswith("_test.go"):
+            return files
+        return [f for f in files if not f.endswith("_test.go")]
+
+    def _go_modules(self) -> list[tuple[str, str]]:
+        """(module path, dir) from every go.mod above a Go file; longest first."""
+        got = getattr(self, "_go_mods", None)
+        if got is not None:
+            return got
+        import os
+        root = self._repo_root()
+        seen: set[str] = set()
+        out: list[tuple[str, str]] = []
+        for d in self._go_dirs():
+            parts = d.split("/") if d else []
+            for i in range(len(parts), -1, -1):
+                anc = "/".join(parts[:i])
+                if anc in seen:
+                    break
+                seen.add(anc)
+                gm = os.path.join(root, anc, "go.mod") if root else None
+                if gm and os.path.isfile(gm):
+                    try:
+                        with open(gm, encoding="utf-8", errors="replace") as fh:
+                            m = re.search(r"(?m)^\s*module\s+\"?([^\s\"]+)", fh.read())
+                    except OSError:
+                        m = None
+                    if m:
+                        out.append((m.group(1), anc))
+        out.sort(key=lambda t: -len(t[0]))
+        self._go_mods = out
+        return out
+
+    def _go_pkg_dir(self, spec: str) -> tuple[str | None, bool | None]:
+        """(directory, exact) of a Go import path. exact None with no dir =
+        outside the repo (stdlib or another module); False = suffix guess."""
+        dirs = self._go_dirs()
+        for modpath, mdir in self._go_modules():
+            if spec == modpath or spec.startswith(modpath + "/"):
+                rest = spec[len(modpath):].strip("/")
+                cand = posixpath.join(mdir, rest) if mdir and rest else (mdir or rest)
+                return (cand, True) if cand in dirs else (None, False)
+        if "." not in spec.split("/")[0]:
+            return None, None                 # `fmt`, `net/http`: the standard library
+        # no go.mod covers it: the directory whose path ends the import path
+        hits = [d for d in dirs if d and (spec == d or spec.endswith("/" + d))]
+        if hits:
+            best = max(len(h) for h in hits)
+            hits = [h for h in hits if len(h) == best]
+            if len(hits) == 1:
+                return hits[0], False
+            return None, False
+        return None, None
+
+    def _go_import_edges(self, src_file: str, spec: str, d: dict) -> list[EdgeRec] | None:
+        pkg, exact = self._go_pkg_dir(spec)
+        if pkg is None:
+            return None
+        files = [f for f in self._go_pkg_files(pkg, src_file)
+                 if f != src_file and f in self.file_keys]
+        if not files:
+            return None
+        self.report["imports_internal"] += 1
+        conf, score = ("EXTRACTED", 1.0) if exact else ("INFERRED", 0.8)
+        # a Go import is the whole package: every file of it
+        return [EdgeRec(src_file, f, "imports", conf, score, score, src_file, d.get("line", 0))
+                for f in files]
+
+    # Rust
+    def _rs_crate(self, file: str) -> tuple[str, list[str]] | None:
+        """(crate root dir, module path) of a Rust file: the nearest directory
+        above it holding lib.rs / main.rs is the crate root."""
+        d = posixpath.dirname(file)
+        while True:
+            if (posixpath.join(d, "lib.rs") in self.files
+                    or posixpath.join(d, "main.rs") in self.files):
+                break
+            if not d:
+                return None
+            d = posixpath.dirname(d)
+        rel = file[len(d) + 1:] if d else file
+        segs = rel[:-3].split("/")
+        if segs[-1] == "mod" or (len(segs) == 1 and segs[0] in ("lib", "main")):
+            segs = segs[:-1]
+        return d, segs
+
+    def _rs_file(self, root: str, segs: list[str]) -> str | None:
+        if not segs:
+            cands = ["lib.rs", "main.rs"]
+        else:
+            p = "/".join(segs)
+            cands = [p + ".rs", p + "/mod.rs"]
+        for c in cands:
+            f = posixpath.join(root, c) if root else c
+            if f in self.files:
+                return f
+        return None
+
+    def _rs_workspace(self) -> dict[str, str]:
+        """Library crates of this repo: crate name (`grep-matcher` is written
+        `grep_matcher` in paths) -> crate root dir, from the Cargo.toml next
+        to each `src/lib.rs`. A sibling crate is not an external dependency."""
+        got = getattr(self, "_rs_ws", None)
+        if got is not None:
+            return got
+        import os
+        root = self._repo_root()
+        out: dict[str, str] = {}
+        for f in sorted(self.files):
+            if posixpath.basename(f) != "lib.rs" or not root:
+                continue
+            croot = posixpath.dirname(f)
+            pkg = posixpath.dirname(croot) if posixpath.basename(croot) == "src" else croot
+            try:
+                with open(os.path.join(root, pkg, "Cargo.toml"), encoding="utf-8",
+                          errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            # `[lib] name` overrides the package name in paths
+            for sect in ("lib", "package"):
+                body = re.search(rf"(?ms)^\[{sect}\][ \t]*$(.*?)(?=^\[|\Z)", text)
+                m = body and re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', body.group(1))
+                if m:
+                    out.setdefault(m.group(1).replace("-", "_"), croot)
+                    break
+        self._rs_ws = out
+        return out
+
+    def _rs_paths(self, path: str, src_file: str) -> list[tuple[str, list[str], bool]]:
+        """Candidate (crate root, absolute module path, exact) for a `crate::` /
+        `self::` / `super::` / sibling-crate / bare path written in src_file."""
+        segs = [x for x in path.split("::") if x]
+        got = self._rs_crate(src_file)
+        if not segs:
+            return [(got[0], [], True)] if got else []
+        ws = self._rs_workspace()
+        if segs[0] in ws and (got is None or ws[segs[0]] != got[0]):
+            return [(ws[segs[0]], segs[1:], True)]       # `grep_matcher::Match`
+        if got is None:
+            return []
+        root, cur = got
+        if segs[0] == "crate":
+            return [(root, segs[1:], True)]
+        if segs[0] in ("self", "super"):
+            base = list(cur)
+            while segs and segs[0] in ("self", "super"):
+                if segs.pop(0) == "super":
+                    if not base:
+                        return []
+                    base.pop()
+            return [(root, base + segs, True)]
+        # 2018 paths: a child module of this one first; the crate root is a guess
+        return [(root, cur + segs, True), (root, segs, False)]
+
+    def _rs_find(self, module: str, name: str, src_file: str) -> tuple[list[str] | None, bool]:
+        """Targets of `module::name(...)`. module is a module path, or a path
+        ending in a type (`models::User` -> models.rs::User.new)."""
+        top = module.split("::")[0]
+        for root, segs, exact in self._rs_paths(module, src_file):
+            f = self._rs_file(root, segs)
+            if f and f"{f}::{name}" in self.node_keys:
+                return [f"{f}::{name}"], exact
+            if segs:
+                f = self._rs_file(root, segs[:-1])
+                k = f"{f}::{segs[-1]}.{name}" if f else None
+                if k and k in self.node_keys:
+                    return [k], exact
+        if top in self._rs_workspace():
+            return [], False                  # ours (a `pub use` re-export): name rules
+        if top in _RS_EXTERNAL or f"ext::{top}" in self.ext_nodes:
+            return None, True
+        return [], False
+
+    def _rs_import_file(self, spec: str, src_file: str) -> str | None:
+        path = spec.split("::{")[0].split(" as ")[0].strip()
+        if path.endswith("::*"):
+            path = path[:-3]
+        for root, segs, _exact in self._rs_paths(path, src_file):
+            # `use crate::a::b;`: module b, or item b of module a
+            f = self._rs_file(root, segs) or (self._rs_file(root, segs[:-1]) if segs else None)
+            if f:
+                return f
+        return None
+
+    # Java / Kotlin
+    def _jvm_file(self, dotted: str) -> list[str]:
+        """Files whose path ends with the dotted class path (`a.b.C` -> a/b/C.java)."""
+        p = dotted.replace(".", "/")
+        stem = posixpath.basename(p)
+        return sorted(f for f in self.by_stem.get(stem, ())
+                      if f.endswith((".java", ".kt"))
+                      and (posixpath.splitext(f)[0] == p
+                           or posixpath.splitext(f)[0].endswith("/" + p)))
+
+    def _java_import_file(self, spec: str) -> str | None:
+        for cand in (spec, spec.rsplit(".", 1)[0] if "." in spec else None):
+            files = self._jvm_file(cand) if cand else []
+            if len(files) == 1:
+                return files[0]
+        return None
+
+    def _java_find(self, module: str, cls: str | None,
+                   name: str) -> tuple[list[str] | None, bool]:
+        """Targets of a call through a Java/Kotlin import: `C.f()` (module
+        a.b, cls C), `new C()` (module a.b, name C), a static import
+        (module a.b.C, name f), a Kotlin top-level function (module a.b)."""
+        tries = ([(f"{module}.{cls}", f"{cls}.{name}")] if cls else
+                 [(f"{module}.{name}", name),
+                  (module, f"{module.rsplit('.', 1)[-1]}.{name}")])
+        for dotted, qual in tries:
+            hits = [f"{f}::{qual}" for f in self._jvm_file(dotted)
+                    if f"{f}::{qual}" in self.node_keys]
+            if hits:
+                return hits, True
+        if not cls:
+            # Kotlin top-level functions: any file of the package directory
+            # (a convention, not a rule: a guess)
+            pdir = module.replace(".", "/")
+            hits = [k for k in self.by_name.get(name, ())
+                    if k.endswith(f"::{name}") and k.split("::")[0].endswith(".kt")
+                    and posixpath.dirname(k.split("::")[0]).endswith(pdir)]
+            if hits:
+                return hits, False
+        pdir = module.replace(".", "/")
+        if module.split(".")[0] in ("java", "javax", "kotlin", "android", "kotlinx") or not any(
+                posixpath.dirname(f).endswith(pdir) for f in self.files
+                if f.endswith((".java", ".kt"))):
+            return None, True                 # a package this repo does not contain
+        return [], False
+
     def _resolve_call(self, d: dict) -> list[EdgeRec]:
         caller, name = d["caller_key"], d["name"]
         src_file, line = d.get("file", ""), d.get("line", 0)
@@ -561,6 +995,16 @@ class Linker:
                 return got
             d = dict(d, cls=None)             # free function / global: bare-name rules
             cls = None
+
+        fam = _family(src_file)
+        if (module or cls) and fam in _RECV_FAMS:
+            got = self._resolve_recv_call(d, fam)
+            if got is not None:
+                return got
+            # not where the receiver/import says (inherited, re-exported out of
+            # reach, a grammar shape we do not model): today's name rules
+            module = cls = None
+            d = dict(d, module=None, cls=None)
 
         if module:
             # import-guided: helper.transform() / from pkg import f; f()
@@ -619,8 +1063,30 @@ class Linker:
         if src_file.endswith(_C_EXTS):
             return self._resolve_c_call(d)
 
+        if fam == "go" and d.get("bare"):
+            # a bare Go call names a function (or a type conversion) of the
+            # caller's own package, which is its directory: certain, not a guess
+            # (regex-extracted calls cannot tell `f()` from `x.f()`: not bare)
+            hits = [k for f in self._go_pkg_files(posixpath.dirname(src_file), src_file)
+                    for k in (f"{f}::{name}",)
+                    if self.kind_of.get(k) in ("function", "class")]
+            if hits:
+                return self._recv_edges(caller, hits, True, src_file, line)
+
         # bare name: local file first, then unique global (INFERRED)
         local = f"{src_file}::{name}"
+        if fam in ("go", "rs") and (local not in self.node_keys or local == caller) \
+                and not d.get("bare"):
+            # Go/Rust methods are keyed Type.name; an untyped `x.name()` still
+            # matches them by name in the same file, as before they were qualified
+            same = [k for k in self.by_name.get(name, ())
+                    if k.split("::")[0] == src_file and k != caller]
+            if same:
+                self.report["calls_resolved"] += 1
+                if len(same) > 1:
+                    return [EdgeRec(caller, k, "calls", "AMBIGUOUS", 0.4, 0.4, src_file, line)
+                            for k in sorted(same)]
+                return [EdgeRec(caller, same[0], "calls", "INFERRED", 0.8, 0.8, src_file, line)]
         if local in self.node_keys and local != caller:
             self.report["calls_resolved"] += 1
             if src_file.endswith((".py", ".pyi")):

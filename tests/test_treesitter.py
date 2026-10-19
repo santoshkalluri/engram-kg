@@ -46,3 +46,13 @@ def test_strings_do_not_leak_calls():
         '}\n'
     ), "go")
     assert not any(c.name == "fake_call" for c in ex.raw_calls)
+
+
+def test_grammar_signature_tracks_installed_grammars():
+    sig = treesitter.grammar_signature()
+    assert len(sig) == 12 and sig == treesitter.grammar_signature()
+
+
+def test_grammar_signature_empty_without_tree_sitter(monkeypatch):
+    monkeypatch.setattr(treesitter, "AVAILABLE", False)
+    assert treesitter.grammar_signature() == ""

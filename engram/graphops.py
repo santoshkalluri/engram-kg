@@ -46,7 +46,10 @@ class Graph:
     neighborhoods are fetched from SQL as traversals touch them.
     """
 
-    def __init__(self, store: Store, eager: bool = False):
+    def __init__(self, store: Store, eager: bool = False, use_cache: bool = True):
+        """Never writes to the store: the adjacency cache is written at build
+        time (save_cache), so a query-time load is a pure read. use_cache=False:
+        the build's own load, which must see the edges it just linked."""
         started = time.perf_counter()
         self.n_nodes = store.node_count()
         self.adj: dict[int, list[tuple[int, float]]] = defaultdict(list)
@@ -61,7 +64,7 @@ class Graph:
             self._record_load_meta(store, started, cache_hit=False)
             return
         stamp = self._cache_stamp(store)
-        payload = store.graph_cache_payload(_CACHE_KEY, stamp)
+        payload = store.graph_cache_payload(_CACHE_KEY, stamp) if use_cache else None
         if payload and self._load_cache(payload):
             self._record_load_meta(store, started, cache_hit=True)
             return
@@ -76,10 +79,24 @@ class Graph:
             self.adj[a].append((b, w))
             self.adj[b].append((a, w))
         self._finish_adjacency()
-        store.set_graph_cache_payload(_CACHE_KEY, stamp, self._dump_cache(w_acc))
         self._record_load_meta(store, started, cache_hit=False)
 
+    def save_cache(self, store: Store) -> bool:
+        """Store this adjacency as the cache for the store's CURRENT stamp
+        (call after the build stamp is final). Maps big enough to load lazily
+        never read the cache, so none is written for them."""
+        if self.lazy or store.edge_count() > LAZY_EDGE_THRESHOLD:
+            return False
+        w_acc = {(a, b): w for a, nbrs in self.adj.items() for b, w in nbrs if a <= b}
+        store.set_graph_cache_payload(_CACHE_KEY, self._cache_stamp(store),
+                                      self._dump_cache(w_acc))
+        return True
+
     def _cache_stamp(self, store: Store) -> str:
+        return Graph.cache_stamp(store)
+
+    @staticmethod
+    def cache_stamp(store: Store) -> str:
         return "|".join([
             store.get_meta("last_build", "") or "",
             str(store.node_count()),

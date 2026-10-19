@@ -156,8 +156,21 @@ class ChunkRec:
 
 
 class Store:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, readonly: bool = False):
         self.db_path = Path(db_path)
+        # readonly: reading a map must not write to it (no schema script, no
+        # meta, no chmod); set_meta lands in this dict so same-process callers
+        # (blindspots) still see the last timings
+        self.readonly = readonly
+        self._mem_meta: dict[str, str] = {}
+        if readonly:
+            from urllib.parse import quote
+            self.conn = sqlite3.connect(
+                f"file:{quote(str(self.db_path.resolve()))}?mode=ro", uri=True)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            self._warn_if_outdated()
+            return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._harden_permissions()
         self.conn = sqlite3.connect(str(self.db_path))
@@ -189,6 +202,20 @@ class Store:
                     os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)     # 600
                 except OSError:
                     pass
+
+    def _warn_if_outdated(self) -> None:
+        """Readonly open: a map needing migration is read as is, with one line."""
+        try:
+            row = self.conn.execute(
+                "SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            ver = int(row["value"]) if row else 1
+        except (sqlite3.Error, ValueError):
+            ver = 0
+        if ver < SCHEMA_VERSION:
+            import sys
+            print(f"engram: map schema v{ver} is older than v{SCHEMA_VERSION}; "
+                  f"run `engram build` to upgrade it (reading it as is)",
+                  file=sys.stderr)
 
     # -- migrations -------------------------------------------------------------
     def _migrate(self) -> None:
@@ -245,12 +272,17 @@ class Store:
 
     # -- meta ---------------------------------------------------------------
     def set_meta(self, key: str, value: str) -> None:
+        if self.readonly:
+            self._mem_meta[key] = value
+            return
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         self.conn.commit()
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
+        if key in self._mem_meta:
+            return self._mem_meta[key]
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else default
 
@@ -447,12 +479,23 @@ class Store:
         return bytes(row["payload"]) if row else None
 
     def set_graph_cache_payload(self, key: str, stamp: str, payload: bytes) -> None:
+        if self.readonly:
+            return
         self.conn.execute(
             "INSERT INTO graph_cache(key, stamp, payload, created) VALUES(?,?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET stamp=excluded.stamp, "
             "payload=excluded.payload, created=excluded.created",
             (key, stamp, sqlite3.Binary(payload), time.time()))
         self.conn.commit()
+
+    def restamp_graph_cache(self, old: str, new: str) -> bool:
+        """Build with no graph change: keep the cached adjacency valid for the
+        new build stamp. False when there is no cache for `old`."""
+        if self.readonly:
+            return False
+        cur = self.conn.execute("UPDATE graph_cache SET stamp=? WHERE stamp=?", (new, old))
+        self.conn.commit()
+        return cur.rowcount > 0
 
     def node_count(self) -> int:
         return self.conn.execute("SELECT COUNT(*) c FROM nodes").fetchone()["c"]

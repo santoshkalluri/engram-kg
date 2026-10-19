@@ -68,7 +68,7 @@ def test_fingerprint_rebuild_keeps_recorded_notes(tmp_path):
                          "corpus-wide lore"}
     assert rows["keep() must stay pure"]["key"] == "m.py::keep"     # re-attached
     assert rows["doomed() is going away"]["kind"] == "correction"
-    assert rows["doomed() is going away"]["key"] is None            # symbol gone
+    assert rows["doomed() is going away"]["key"] == "m.py"            # symbol gone: file node
     # still retrievable by full text
     assert s.search_chunks(["pure"])
     s.close()

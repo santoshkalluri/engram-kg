@@ -19,7 +19,7 @@ from .boundary import scan_boundary
 from .cautions import extract_cautions
 from .extractors import extract_file, treesitter
 from .gitmine import mine
-from .graphops import Graph
+from .graphops import LAZY_EDGE_THRESHOLD, Graph
 from .community import detect_and_store
 from .linker import Linker
 from . import registry
@@ -74,6 +74,11 @@ def code_fingerprints() -> tuple[str, str]:
             ex.update(p.name.encode())
             ex.update(p.read_bytes())
     ex.update(f"treesitter={int(bool(treesitter.AVAILABLE))}".encode())
+    # a grammar upgrade changes what tree-sitter extracts (absent / empty:
+    # fingerprint unchanged, so existing maps are not needlessly re-extracted)
+    grammars = getattr(treesitter, "grammar_signature", lambda: "")()
+    if grammars:
+        ex.update(f"grammars={grammars}".encode())
     ln = hashlib.sha256((pkg / "linker.py").read_bytes())
     ln.update(ex.hexdigest().encode())
     return ex.hexdigest()[:16], ln.hexdigest()[:16]
@@ -82,33 +87,56 @@ def code_fingerprints() -> tuple[str, str]:
 _LORE_KINDS = ("note", "correction")
 
 
-def _stash_lore(store: Store) -> list[dict]:
-    """Recorded notes/corrections with the node key / file they hang on."""
+def _stash_lore(store: Store, where: str, params: tuple = ()) -> list[dict]:
+    """Take recorded notes/corrections matching `where` out of the store (rows
+    and index entries) with the node key / file they hang on. They are lore,
+    not extraction: a rebuild must never lose them."""
     qm = ",".join("?" * len(_LORE_KINDS))
-    return [dict(r) for r in store.conn.execute(
-        f"SELECT c.text, c.kind, c.line_start, c.line_end, n.key AS node_key, "
+    rows = [dict(r) for r in store.conn.execute(
+        f"SELECT c.id, c.text, c.kind, c.line_start, c.line_end, n.key AS node_key, "
         f"f.path AS file_path FROM chunks c JOIN files f ON c.file_id = f.id "
-        f"LEFT JOIN nodes n ON c.node_id = n.id WHERE c.kind IN ({qm}) "
-        f"ORDER BY c.id", _LORE_KINDS)]
+        f"LEFT JOIN nodes n ON c.node_id = n.id WHERE c.kind IN ({qm}) AND ({where}) "
+        f"ORDER BY c.id", (*_LORE_KINDS, *params))]
+    for r in rows:
+        store.conn.execute("DELETE FROM chunk_fts WHERE rowid=?", (r["id"],))
+        store.conn.execute("DELETE FROM chunks WHERE id=?", (r["id"],))
+    return rows
+
+
+def _purge(store: Store, path: str, lore: list[dict]) -> None:
+    """purge_file, with the file's notes/corrections set aside first (a note
+    rides on its node: the node's file, or the file it is parked on)."""
+    fid = store.file_id(path)
+    if fid is not None:
+        lore.extend(_stash_lore(
+            store, "c.file_id = ? OR c.node_id IN (SELECT id FROM nodes WHERE file_id = ?)",
+            (fid, fid)))
+    store.purge_file(path)
 
 
 def _restore_lore(store: Store, lore: list[dict]) -> None:
-    """Re-attach stashed lore: to its node when the key still exists, else
-    to its file, else (file gone) parked on any file like a corpus note."""
-    from .store import ChunkRec
+    """Re-attach set-aside lore: to its node when the key still exists, else
+    to the node of the file it was about, else corpus-level (parked on any
+    file). Indexed exactly like memory.add_note."""
+    from .memory import about_of, insert_lore
     first = store.conn.execute("SELECT path FROM files ORDER BY id LIMIT 1").fetchone()
-    recs = []
-    for r in lore:
-        nid = store.node_id(r["node_key"]) if r["node_key"] else None
+    for r in sorted(lore, key=lambda r: r["id"]):
+        key, fpath = r["node_key"], r["file_path"]
+        nid = store.node_id(key) if key else None
         path = store.get_nodes([nid])[nid]["file_path"] if nid is not None else None
-        if path is None:                   # file-less node (external, slot) or gone
-            path = (r["file_path"] if store.file_id(r["file_path"]) is not None
+        if key and nid is None and (key == fpath or key.startswith(fpath + "::")
+                                    or key.startswith(fpath + "#")):
+            nid = store.node_id(fpath)            # symbol gone: its file's node
+            path = fpath if nid is not None else None
+        if path is None:                          # file-less node, or gone
+            path = (fpath if store.file_id(fpath) is not None
                     else first["path"] if first else None)
-        if path is None:
-            continue                       # empty corpus: nothing to hang it on
-        recs.append(ChunkRec(r["node_key"] if nid is not None else None, path,
-                             r["line_start"], r["line_end"], r["text"], r["kind"]))
-    store.insert_chunks(recs)
+        fid = store.file_id(path) if path else None
+        if fid is None:
+            continue                              # empty corpus: nothing to hang it on
+        insert_lore(store, nid, fid, r["text"], r["kind"], about_of(r["text"]),
+                    r["line_start"], r["line_end"])
+    store.conn.commit()
 
 
 def build(root: Path, db_path: Path | None = None,
@@ -116,6 +144,7 @@ def build(root: Path, db_path: Path | None = None,
     t0 = time.time()
     root = root.resolve()
     store = Store(db_path or default_db_path(root))
+    store.set_meta("root", str(root))    # the linker reads go.mod / remappings here
     stats = BuildStats()
 
     res: ScanResult = scan(root)
@@ -127,22 +156,22 @@ def build(root: Path, db_path: Path | None = None,
     # linker changed (cold attack 2026-09-30: fixes never reached old maps)
     ex_fp, link_fp = code_fingerprints()
     current = {f.rel for f in res.files}
+    # notes/corrections of every purged file are set aside and re-attached
+    # after extraction + linking (they used to cascade away with the file)
     lore: list[dict] = []
     if store.get_meta("extractor_fingerprint") != ex_fp:
         # blanking the manifest alone purged nothing: symbols the new code no
         # longer emits stayed and every chunk was inserted twice. Purge all
-        # that the old code extracted; recorded notes/corrections are lore,
-        # not extraction — set aside and re-attached after re-extraction
-        lore = _stash_lore(store)
+        # that the old code extracted
         for path in sorted(old_manifest):
-            store.purge_file(path)
+            _purge(store, path, lore)
         stats.files_deleted += len(set(old_manifest) - current)
         old_manifest = {}
     relink = store.get_meta("linker_fingerprint") != link_fp
 
     # purge deleted files first
     for gone in sorted(set(old_manifest) - current):
-        store.purge_file(gone)
+        _purge(store, gone, lore)
         stats.files_deleted += 1
 
     for i, f in enumerate(res.files):
@@ -151,7 +180,7 @@ def build(root: Path, db_path: Path | None = None,
             stats.files_unchanged += 1
             continue
         if old_manifest.get(f.rel):
-            store.purge_file(f.rel)  # re-extract cleanly
+            _purge(store, f.rel, lore)  # re-extract cleanly
         store.upsert_file(f.rel, f.lang, f.kind, digest, f.mtime, f.size)
         text = read_text(f.path)
         try:
@@ -179,20 +208,24 @@ def build(root: Path, db_path: Path | None = None,
         stats.files_extracted += 1
         if progress and (i + 1) % 50 == 0:
             progress(f"  extracted {i + 1}/{len(res.files)} files")
-    if lore:
-        _restore_lore(store, lore)
-
+    graph = None
     if stats.files_extracted or stats.files_deleted or relink:
         if progress:
             progress("  linking cross-file references...")
+        # the linker re-derives slot nodes (and drops dead modifier stubs):
+        # lore on them is set aside too and re-attached by key afterwards
+        lore.extend(_stash_lore(store, "n.kind IN ('slot', 'modifier')"))
         stats.link_stats = Linker(store).resolve()
+    if lore:
+        _restore_lore(store, lore)
+    if stats.files_extracted or stats.files_deleted or relink:
         if use_git:
             if progress:
                 progress("  mining git history (intent layer)...")
             stats.git_stats = mine(store, root)
         if progress:
             progress("  detecting communities...")
-        graph = Graph(store, eager=True)
+        graph = Graph(store, eager=True, use_cache=False)
         assignment = detect_and_store(store, graph)
         stats.communities = len(set(assignment.values())) if assignment else 0
         # big maps load lazily at query time (no full adjacency), so overview
@@ -240,7 +273,15 @@ def build(root: Path, db_path: Path | None = None,
     store.set_meta("extractor_fingerprint", ex_fp)
     store.set_meta("linker_fingerprint", link_fp)
     store.set_meta("root", str(root))
+    old_stamp = Graph.cache_stamp(store)
     store.touch_build_stamp()
+    # the adjacency cache is written here, never at query time (reading a map
+    # must not write it): this build's graph, or the unchanged one re-stamped
+    if (graph is None and store.edge_count() <= LAZY_EDGE_THRESHOLD
+            and not store.restamp_graph_cache(old_stamp, Graph.cache_stamp(store))):
+        graph = Graph(store, eager=True, use_cache=False)   # map from older code
+    if graph is not None:
+        graph.save_cache(store)
     stats.seconds = time.time() - t0
     store.close()
     registry.register(store.db_path)     # lets identical copies of this tree use the map

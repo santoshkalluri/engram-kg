@@ -324,12 +324,19 @@ class Field:
     rank: int = 0                     # array dimensions
     pointer: bool = False
     anon: bool = False                # member of an anonymous aggregate
+    # `int (*change)(...)`: a function-pointer member. `pointer and ftype is
+    # None` is NOT this: `char *name` / `void *priv` also have no struct type
+    fnptr: bool = False
 
 
 @dataclass
 class Layout:
     order: list[Field] = field(default_factory=list)       # positional members
     flat: dict[str, Field] = field(default_factory=dict)   # + anonymous-aggregate members
+    kind: str | None = None                                # "struct" / "union"
+    # (`struct` keyword pos, `{` pos, `}` pos) in the masked text: member
+    # nodes are placed inside the body that produced this layout
+    span: tuple[int, int, int] | None = None
 
 
 _STRUCT_OPEN_RE = re.compile(rf"\b(struct|union)\s+({_IDENT})\s*\{{")
@@ -397,7 +404,7 @@ def _members(body: str, owner: str, lay: Layout, anon: bool = False) -> None:
             continue
         fp = re.search(rf"\(\s*\*\s*({_IDENT})\s*\)", seg)
         if fp:
-            f = Field(fp.group(1), None, 0, True, anon)
+            f = Field(fp.group(1), None, 0, True, anon, fnptr=True)
             if not anon:
                 lay.order.append(f)
             lay.flat.setdefault(f.name, f)
@@ -435,9 +442,10 @@ def struct_layouts(masked: str) -> dict[str, Layout]:
         if name in out:
             continue
         ob = m.end() - 1
-        lay = Layout()
+        cb = brace_end(masked, ob)
+        lay = Layout(kind=m.group(1), span=(m.start(), ob, cb))
         try:
-            _members(masked[ob + 1:brace_end(masked, ob)], name, lay)
+            _members(masked[ob + 1:cb], name, lay)
         except RecursionError:
             continue
         out[name] = lay

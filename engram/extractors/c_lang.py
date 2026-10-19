@@ -462,9 +462,65 @@ def _declarator(decl: str) -> tuple[str | None, str | None, bool]:
     return stype, var, is_array
 
 
+def _member_at(body: str, name: str, fnptr: bool, cursor: int) -> int | None:
+    """Offset of member `name`'s declarator in a struct body, searching from
+    `cursor` (the previous member) first. A declarator is followed by `;` `,`
+    `[` `:` `)` `=` or an attribute (`x __aligned(8);`); the bare word is the
+    fallback (a member named like a type mention, `struct page *page`, still
+    lands on its own declaration line)."""
+    if fnptr:
+        pats = [rf"\(\s*\*\s*{name}\s*\)", rf"\b{name}\b"]
+    else:
+        pats = [rf"\b{name}\b(?=\s*(?:[;,\[:)=]|__))", rf"\b{name}\b"]
+    for start in (cursor, 0):
+        for pat in pats:
+            hit = re.compile(pat).search(body, start)
+            if hit:
+                return hit.start()
+    return None
+
+
+def _member_nodes(ex: Extraction, rel: str, skey: str, sname: str, lay, masked: str,
+                  starts: list[int], lines: list[str], seen: set[str]) -> None:
+    """One `member` node per field of a struct body, `contains`-linked from
+    the struct: "what fields does tcf_proto_ops have" and "where is its
+    `.change` slot declared" are then answerable from the map. Members of
+    anonymous unions/structs belong to the enclosing named struct, as
+    `Layout.flat` presents them. A member that cannot be placed exactly is
+    still emitted, at the struct's line, never dropped."""
+    if lay is None or lay.span is None:
+        return
+    kw, ob, cb = lay.span
+    body = masked[ob + 1:cb]
+    sline = _line_for(starts, kw)
+    cursor = 0
+    for fld in lay.flat.values():
+        key = node_key(rel, f"{sname}.{fld.name}")
+        if key in seen:
+            continue
+        seen.add(key)
+        at = _member_at(body, re.escape(fld.name), fld.fnptr, cursor)
+        if at is None:
+            line = end_line = sline
+        else:
+            cursor = at + len(fld.name)
+            line = _line_for(starts, ob + 1 + at)
+            semi = body.find(";", at)
+            end_line = _line_for(starts, ob + 1 + semi) if semi >= 0 else line
+        ex.nodes.append(NodeRec(key, fld.name, "member", rel, line, max(line, end_line),
+                                lines[line - 1].strip()[:180], None,
+                                {"struct": sname, "type": fld.ftype, "pointer": fld.pointer,
+                                 "fnptr": fld.fnptr, "rank": fld.rank}))
+        ex.edges.append(EdgeRec(skey, key, "contains", "EXTRACTED", 1.0, 1.0, rel, line))
+
+
 def extract(rel: str, text: str, lang: str = "c") -> Extraction:
     ex = Extraction()
-    lines = text.splitlines()
+    # split on "\n" only: splitlines() also breaks on form feeds, which 22
+    # kernel files contain, shifting every line number after them
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     file_key = node_key(rel)
     ex.nodes.append(NodeRec(file_key, rel.rsplit("/", 1)[-1], "module",
                             rel, 1, len(lines)))
@@ -515,16 +571,28 @@ def extract(rel: str, text: str, lang: str = "c") -> Extraction:
 
     for m in _STRUCT_RE.finditer(masked):
         name = m.group(2)
-        line = _line_for(starts, m.start())
+        line = end_line = _line_for(starts, m.start())
         key = node_key(rel, name)
         if key in seen:
             continue
         seen.add(key)
-        ex.nodes.append(NodeRec(key, name, m.group(1), rel, line, line,
+        # a struct/union with a body in this file is placed AT its body (its
+        # first one, as struct_layouts keeps), not at the first line that
+        # mentions it (`struct X;`, `struct X *f(...)`), and carries members
+        lay = layouts.get(name) if m.group(1) in ("struct", "union") else None
+        if lay is None or lay.span is None or lay.kind != m.group(1):
+            lay = None
+        else:
+            line = _line_for(starts, lay.span[0])
+            end_line = _line_for(starts, lay.span[2])
+        ex.nodes.append(NodeRec(key, name, m.group(1), rel, line, end_line,
                                 lines[line - 1].strip()[:180], None,
                                 {"c_kind": m.group(1)}))
         ex.edges.append(EdgeRec(file_key, key, "contains", "EXTRACTED",
                                 1.0, 1.0, rel, line))
+        if lay is not None:
+            ex.chunks.extend(make_chunks(key, rel, lines, _doc_start(lines, line), end_line))
+            _member_nodes(ex, rel, key, name, lay, masked, starts, lines, seen)
 
     # -- functions: collect every definition/declaration first, then key them
     # so the DEFINITION owns the plain key (a forward declaration
@@ -786,9 +854,24 @@ def extract(rel: str, text: str, lang: str = "c") -> Extraction:
             ex.raw_refs.append(RawRef("typedef", file_key, nm.group(1), stype=tag,
                                       file=rel, line=_line_for(starts, tm.start())))
         if tm.group(1) is None and tag not in layouts:
-            lay = c_pp.Layout()
+            kind = re.match(r"typedef\s+(struct|union)", masked[tm.start():]).group(1)
+            lay = c_pp.Layout(kind=kind, span=(tm.start(), tm.end() - 1, close))
             c_pp._members(masked[tm.end():close], tag, lay)
             layouts[tag] = lay
+            # `typedef struct { ... } name_t;`: no tag, so _STRUCT_RE never
+            # made a node; the typedef name is the only name it has
+            tkey = node_key(rel, tag)
+            if tkey not in seen:
+                seen.add(tkey)
+                line, end_line = _line_for(starts, tm.start()), _line_for(starts, close)
+                ex.nodes.append(NodeRec(tkey, tag, kind, rel, line, end_line,
+                                        lines[line - 1].strip()[:180], None,
+                                        {"c_kind": kind, "typedef": True}))
+                ex.edges.append(EdgeRec(file_key, tkey, "contains", "EXTRACTED",
+                                        1.0, 1.0, rel, line))
+                ex.chunks.extend(make_chunks(tkey, rel, lines, _doc_start(lines, line),
+                                             end_line))
+                _member_nodes(ex, rel, tkey, tag, lay, masked, starts, lines, seen)
             for fld in lay.flat.values():
                 if fld.ftype and fld.ftype not in _PRIMITIVES:
                     ex.raw_refs.append(RawRef("member", file_key, fld.ftype, field=fld.name,

@@ -75,9 +75,11 @@ def generate(store: Store) -> str:
                        f"packages/stdlib, {unresolved} unresolved, "
                        f"{skipped} skipped as too-common names "
                        f"— {100 * resolved / internal_total:.0f}% internal resolution rate")
+        stdlib = (f"{link['imports_stdlib']} stdlib, "
+                  if "imports_stdlib" in link else "")
         out.append(f"  imports: {link.get('imports_internal', 0)} internal, "
                    f"{link.get('imports_external', 0)} external packages, "
-                   f"{link.get('imports_unresolved', 0)} unresolved")
+                   f"{stdlib}{link.get('imports_unresolved', 0)} unresolved")
 
     # -- runtime coverage --------------------------------------------------------------
     fn_total = store.conn.execute(
