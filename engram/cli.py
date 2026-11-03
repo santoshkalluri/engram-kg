@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import __version__
 from .pipeline import build, default_db_path
+from .project.model import CLAIM_KINDS, GAP_KINDS
 from .store import Store
 
 
@@ -159,18 +160,20 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("model", help="record and refresh agent-developed project understanding")
     msub = p.add_subparsers(dest="model_cmd", required=True)
     mc = msub.add_parser("claim", help="record an evidence-linked architectural claim")
-    mc.add_argument("--kind", required=True)
+    mc.add_argument("--kind", required=True, choices=sorted(CLAIM_KINDS))
     mc.add_argument("--about", required=True)
     mc.add_argument("--text", required=True)
-    mc.add_argument("--evidence", action="append", default=[], help="FILE:LINE or FILE:A-B")
-    mc.add_argument("--evidence-id", action="append", default=[], help="reuse an existing evidence ID")
+    mc.add_argument("--evidence", action="append", default=[],
+                    help="source range FILE:LINE or FILE:A-B; repeat for multiple citations")
+    mc.add_argument("--evidence-id", action="append", default=[],
+                    help="reuse an existing evidence ID; repeat for multiple citations")
     mc.add_argument("--json", action="store_true")
     mg = msub.add_parser("gap", help="record an open project knowledge gap")
-    mg.add_argument("--kind", required=True)
+    mg.add_argument("--kind", required=True, choices=sorted(GAP_KINDS))
     mg.add_argument("--about", required=True)
     mg.add_argument("--question", required=True)
-    mg.add_argument("--claim", action="append", default=[], help="linked claim ID")
-    mg.add_argument("--evidence", action="append", default=[], help="linked evidence ID")
+    mg.add_argument("--claim", action="append", default=[], help="linked claim ID; repeatable")
+    mg.add_argument("--evidence", action="append", default=[], help="linked evidence ID; repeatable")
     mg.add_argument("--json", action="store_true")
     mr = msub.add_parser("resolve", help="resolve a knowledge gap explicitly")
     mr.add_argument("gap_id")

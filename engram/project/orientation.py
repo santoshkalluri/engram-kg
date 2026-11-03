@@ -213,9 +213,18 @@ def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
     }
 
 
+def _bound_model_detail(result: dict) -> dict:
+    for evidence in result.get("evidence", []):
+        lines = evidence.get("content", "").splitlines()
+        if len(lines) > 80:
+            evidence["content"] = "\n".join(lines[:80])
+            evidence["content_omitted_lines"] = len(lines) - 80
+    return result
+
+
 def orientation_item(store, ledger_db: Path, item_id: str) -> dict:
     if item_id.startswith(("claim-", "gap-", "ev-")):
-        return show_item(store.db_path, item_id)
+        return _bound_model_detail(show_item(store.db_path, item_id))
     if item_id.startswith("workflow-"):
         for workflow in _workflows(store, None):
             if workflow["id"] == item_id:
@@ -229,7 +238,9 @@ def orientation_item(store, ledger_db: Path, item_id: str) -> dict:
         result = dict(row)
         result["id"] = item_id
         result["members"] = [dict(r) for r in store.conn.execute(
-            "SELECT key, name, kind FROM nodes WHERE community=? ORDER BY key LIMIT 100", (raw_id,))]
+            "SELECT key, name, kind FROM nodes WHERE community=? ORDER BY key LIMIT 50", (raw_id,))]
+        total = store.conn.execute("SELECT COUNT(*) c FROM nodes WHERE community=?", (raw_id,)).fetchone()["c"]
+        result["omitted"] = {"members": max(0, total - len(result["members"]))}
         return result
     row = store.conn.execute(
         "SELECT n.*, f.path file_path FROM nodes n LEFT JOIN files f ON f.id=n.file_id WHERE n.key=?",
@@ -240,5 +251,9 @@ def orientation_item(store, ledger_db: Path, item_id: str) -> dict:
     result["evidence"] = [dict(r) for r in store.conn.execute(
         "SELECT e.relation, e.confidence, e.score, e.line, src.key src_key, dst.key dst_key "
         "FROM edges e JOIN nodes src ON src.id=e.src JOIN nodes dst ON dst.id=e.dst "
-        "WHERE e.src=? OR e.dst=? ORDER BY e.relation, src_key, dst_key", (row["id"], row["id"]))]
+        "WHERE e.src=? OR e.dst=? ORDER BY e.relation, src_key, dst_key LIMIT 50",
+        (row["id"], row["id"]))]
+    total = store.conn.execute(
+        "SELECT COUNT(*) c FROM edges WHERE src=? OR dst=?", (row["id"], row["id"])).fetchone()["c"]
+    result["omitted"] = {"relations": max(0, total - len(result["evidence"]))}
     return result

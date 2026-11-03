@@ -114,7 +114,10 @@ _TOOLS = [
         "name": "engram_model_claim",
         "description": "Record agent-authored project understanding with explicit evidence.",
         "inputSchema": {"type": "object", "properties": {
-            "path": _PATH_PROP, "kind": {"type": "string"}, "about": {"type": "string"},
+            "path": _PATH_PROP,
+            "kind": {"type": "string", "enum": ["assumption", "invariant", "purpose",
+                                                   "responsibility", "state_ownership", "workflow"]},
+            "about": {"type": "string"},
             "text": {"type": "string"},
             "evidence": {"type": "array", "items": {"type": "string"}},
             "evidence_ids": {"type": "array", "items": {"type": "string"}}},
@@ -124,7 +127,10 @@ _TOOLS = [
         "name": "engram_model_gap",
         "description": "Record an open project knowledge gap linked to claims or evidence.",
         "inputSchema": {"type": "object", "properties": {
-            "path": _PATH_PROP, "kind": {"type": "string"}, "about": {"type": "string"},
+            "path": _PATH_PROP,
+            "kind": {"type": "string", "enum": ["ambiguity", "assumption", "conflict",
+                                                   "question", "runtime"]},
+            "about": {"type": "string"},
             "question": {"type": "string"},
             "claim_ids": {"type": "array", "items": {"type": "string"}},
             "evidence_ids": {"type": "array", "items": {"type": "string"}}},
