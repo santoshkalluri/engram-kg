@@ -128,3 +128,51 @@ def test_mcp_lifecycle_tools_roundtrip(built):
             "claim_id": replacement["id"], "reason": "finished"}}})
     assert json.loads(retired["result"]["content"][0]["text"])["status"] == "retired"
     store.close()
+
+
+def test_legacy_claim_reads_do_not_require_migration(built, capsys):
+    import json
+    import sqlite3
+    from engram.cli import main as cli_main
+    from engram.mcp import McpServer
+
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    claim = add_claim(db, "invariant", "TokenValidator.check_signature",
+                      "short tokens are rejected", ["pkg/helper.py:17-18"])
+    con = sqlite3.connect(db.parent / "ledger.db")
+    con.execute("ALTER TABLE model_claim_evidence DROP COLUMN dependency")
+    con.execute("ALTER TABLE model_claims DROP COLUMN superseded_by")
+    con.commit()
+    con.close()
+
+    current = show_item(db, claim["id"])
+    assert current["superseded_by"] is None
+    assert current["evidence"][0]["dependency"] == "supports"
+    assert cli_main(["--db", str(db), "orient", "--show", claim["id"], "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == claim["id"]
+    response = McpServer(db).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "engram_orient", "arguments": {"show": claim["id"]}}})
+    assert not response["result"].get("isError")
+    con = sqlite3.connect(db.parent / "ledger.db")
+    assert "dependency" not in {r[1] for r in con.execute("PRAGMA table_info(model_claim_evidence)")}
+    con.close()
+    store.close()
+
+
+def test_review_reuses_attached_current_evidence_id(built):
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    claim = add_claim(db, "invariant", "TokenValidator.check_signature",
+                      "short tokens are rejected", ["pkg/helper.py:17-18", "pkg/helper.py:4-6"])
+    path = corpus / "pkg" / "helper.py"
+    path.write_text(path.read_text().replace("> 10", "> 1"))
+    store.close()
+    build(corpus, use_git=False)
+    refresh_model(db)
+    evidence_id = next(e["id"] for e in show_item(db, claim["id"])["evidence"]
+                       if e["status"] == "current")
+    reviewed = review_claim(db, claim["id"], evidence_ids=[evidence_id])
+    assert reviewed["status"] == "active"
+    links = [e for e in reviewed["evidence"] if e["id"] == evidence_id]
+    assert len(links) == 1 and links[0]["dependency"] == "supports"

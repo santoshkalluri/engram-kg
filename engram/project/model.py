@@ -258,7 +258,8 @@ def _attach_claim_evidence(con, claim_id: str, captured: list[dict],
         if row["status"] != "current":
             raise ValueError(f"evidence {evidence_id} is {row['status']}; expected current")
         con.execute("INSERT INTO model_claim_evidence(claim_id, evidence_id, dependency) "
-                    "VALUES(?,?,'supports')", (claim_id, evidence_id))
+                    "VALUES(?,?,'supports') ON CONFLICT(claim_id, evidence_id) "
+                    "DO UPDATE SET dependency='supports'", (claim_id, evidence_id))
 
 
 def _reopen_claim_gaps(con, claim_id: str, now: float) -> None:
@@ -383,8 +384,10 @@ def supersede_claim(map_db: Path, claim_id: str, text: str,
 
 
 def _evidence_for_claim(con, claim_id: str) -> list[dict]:
+    columns = {r[1] for r in con.execute("PRAGMA table_info(model_claim_evidence)")}
+    dependency = "ce.dependency" if "dependency" in columns else "'supports' AS dependency"
     return [dict(r) for r in con.execute(
-        "SELECT e.*, ce.dependency FROM model_evidence e "
+        f"SELECT e.*, {dependency} FROM model_evidence e "
         "JOIN model_claim_evidence ce ON ce.evidence_id=e.id "
         "WHERE ce.claim_id=? ORDER BY e.id", (claim_id,))]
 
@@ -401,6 +404,7 @@ def show_item(map_db: Path, item_id: str) -> dict:
         claim = _claim_row(con, item_id)
         if claim is not None:
             result = dict(claim)
+            result.setdefault("superseded_by", None)
             result["type"] = "claim"
             result["evidence"] = _evidence_for_claim(con, item_id)
             gap = con.execute("SELECT gap_id FROM model_gap_links WHERE claim_id=? ORDER BY gap_id LIMIT 1",
