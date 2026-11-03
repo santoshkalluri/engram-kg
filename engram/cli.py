@@ -5,6 +5,9 @@
   engram explain NAME              node card
   engram path A B [--any]         call chain A -> B (or any-relation path)
   engram overview                  central nodes + communities
+  engram orient [--show ID]        compact project model; expand one item
+  engram model claim|gap|resolve|refresh
+                                   persistent agent-developed understanding
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
   engram export json|graphml|cypher|dot
@@ -19,6 +22,7 @@ explicit choice and is used as given.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -147,6 +151,35 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("overview", help="global view: central nodes + communities")
 
+    p = sub.add_parser("orient", help="compact project understanding and open knowledge gaps")
+    p.add_argument("--show", help="expand one orientation, claim, evidence, or gap ID")
+    p.add_argument("--limit", type=int, default=8, help="maximum items per section")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p = sub.add_parser("model", help="record and refresh agent-developed project understanding")
+    msub = p.add_subparsers(dest="model_cmd", required=True)
+    mc = msub.add_parser("claim", help="record an evidence-linked architectural claim")
+    mc.add_argument("--kind", required=True)
+    mc.add_argument("--about", required=True)
+    mc.add_argument("--text", required=True)
+    mc.add_argument("--evidence", action="append", default=[], help="FILE:LINE or FILE:A-B")
+    mc.add_argument("--json", action="store_true")
+    mg = msub.add_parser("gap", help="record an open project knowledge gap")
+    mg.add_argument("--kind", required=True)
+    mg.add_argument("--about", required=True)
+    mg.add_argument("--question", required=True)
+    mg.add_argument("--claim", action="append", default=[], help="linked claim ID")
+    mg.add_argument("--evidence", action="append", default=[], help="linked evidence ID")
+    mg.add_argument("--json", action="store_true")
+    mr = msub.add_parser("resolve", help="resolve a knowledge gap explicitly")
+    mr.add_argument("gap_id")
+    mr.add_argument("--claim", help="supporting claim ID")
+    mr.add_argument("--text", help="resolution text")
+    mr.add_argument("--evidence", action="append", default=[], help="FILE:LINE or FILE:A-B")
+    mr.add_argument("--json", action="store_true")
+    mf = msub.add_parser("refresh", help="refresh evidence after a graph rebuild")
+    mf.add_argument("--json", action="store_true")
+
     p = sub.add_parser("report", help="write REPORT.md")
     p.add_argument("--out", default=None)
 
@@ -270,6 +303,38 @@ def main(argv: list[str] | None = None) -> int:
         from .graphops import Graph
         from .impact import impact
         print(impact(store, Graph(store), args.name, depth=args.depth))
+    elif args.cmd == "orient":
+        from .project.orientation import build_orientation, orientation_item
+        from .project.render import render_orientation
+        ledger_db = store.db_path.parent / "ledger.db"
+        data = (orientation_item(store, ledger_db, args.show) if args.show else
+                build_orientation(store, ledger_db, limit=args.limit))
+        if args.json:
+            print(json.dumps(data, sort_keys=True))
+        elif args.show:
+            print(json.dumps(data, indent=2, sort_keys=True))
+        else:
+            print(render_orientation(data))
+    elif args.cmd == "model":
+        from .project.model import add_claim, add_gap, resolve_gap
+        from .project.refresh import refresh_model
+        try:
+            if args.model_cmd == "claim":
+                result = add_claim(store.db_path, args.kind, args.about, args.text, args.evidence)
+            elif args.model_cmd == "gap":
+                result = add_gap(store.db_path, args.kind, args.about, args.question,
+                                 args.claim, args.evidence)
+            elif args.model_cmd == "resolve":
+                result = resolve_gap(store.db_path, args.gap_id, args.claim,
+                                     args.text, args.evidence)
+            else:
+                result = refresh_model(store.db_path)
+        except (ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            store.close()
+            return 1
+        print(json.dumps(result, sort_keys=True) if args.json else
+              json.dumps(result, indent=2, sort_keys=True))
     elif args.cmd == "note":
         from .memory import add_note
         try:

@@ -5,6 +5,8 @@ Exposes the graph to any MCP-capable agent:
   engram_explain(name)           -> node card with true-direction edges
   engram_path(a, b, mode)        -> call chain a -> b (or any-relation path)
   engram_overview()              -> central nodes + communities
+  engram_orient(show)            -> compact or expanded persistent project model
+  engram_model_*                 -> agent-authored claims, gaps, and refresh
 
 Only maps built on this machine are used (registry.trusted): a
 `.engram/engram.db` that came with the code gets a one-line refusal.
@@ -99,6 +101,46 @@ _TOOLS = [
     {
         "name": "engram_overview",
         "description": "Global view: PageRank-central nodes and community map.",
+        "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
+    },
+    {
+        "name": "engram_orient",
+        "description": "Get compact project orientation or expand one item into its evidence.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "show": {"type": "string"},
+            "limit": {"type": "integer", "description": "maximum items per section (default 8)"}}},
+    },
+    {
+        "name": "engram_model_claim",
+        "description": "Record agent-authored project understanding with explicit evidence.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "kind": {"type": "string"}, "about": {"type": "string"},
+            "text": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}}},
+            "required": ["kind", "about", "text", "evidence"]},
+    },
+    {
+        "name": "engram_model_gap",
+        "description": "Record an open project knowledge gap linked to claims or evidence.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "kind": {"type": "string"}, "about": {"type": "string"},
+            "question": {"type": "string"},
+            "claim_ids": {"type": "array", "items": {"type": "string"}},
+            "evidence_ids": {"type": "array", "items": {"type": "string"}}},
+            "required": ["kind", "about", "question"]},
+    },
+    {
+        "name": "engram_model_resolve",
+        "description": "Explicitly resolve a project knowledge gap.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "gap_id": {"type": "string"}, "claim_id": {"type": "string"},
+            "text": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}}},
+            "required": ["gap_id"]},
+    },
+    {
+        "name": "engram_model_refresh",
+        "description": "Refresh model evidence after a successful graph rebuild.",
         "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
     },
     {
@@ -200,9 +242,33 @@ class McpServer:
             return r.path(args["a"], args["b"], mode=args.get("mode") or "auto")
         if name == "engram_overview":
             return r.overview()
+        if name == "engram_orient":
+            from .project.orientation import build_orientation, orientation_item
+            ledger_db = r.store.db_path.parent / "ledger.db"
+            data = (orientation_item(r.store, ledger_db, args["show"]) if args.get("show") else
+                    build_orientation(r.store, ledger_db, int(args.get("limit", 8))))
+            return json.dumps(data, sort_keys=True)
+        if name == "engram_model_claim":
+            from .project.model import add_claim
+            result = add_claim(r.store.db_path, args["kind"], args["about"], args["text"],
+                               args.get("evidence", []))
+            return json.dumps(result, sort_keys=True)
+        if name == "engram_model_gap":
+            from .project.model import add_gap
+            result = add_gap(r.store.db_path, args["kind"], args["about"], args["question"],
+                             args.get("claim_ids", []), args.get("evidence_ids", []))
+            return json.dumps(result, sort_keys=True)
+        if name == "engram_model_resolve":
+            from .project.model import resolve_gap
+            result = resolve_gap(r.store.db_path, args["gap_id"], args.get("claim_id"),
+                                 args.get("text"), args.get("evidence", []))
+            return json.dumps(result, sort_keys=True)
+        if name == "engram_model_refresh":
+            from .project.refresh import refresh_model
+            return json.dumps(refresh_model(r.store.db_path), sort_keys=True)
         if name == "engram_note":
             from .memory import add_note
-            # the only writing tool: its own short-lived read-write store
+            # graph writes use their own short-lived read-write store
             ws = Store(r.store.db_path)
             try:
                 key = add_note(ws, args["text"], args.get("about"),

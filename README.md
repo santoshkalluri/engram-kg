@@ -41,13 +41,42 @@ engram export json|graphml|cypher|dot
 engram observe -- pytest -q       # run anything under the tracer; observed calls
                                   #   flow back into the graph as OBSERVED edges
 engram blindspots                 # self-audit: what the graph does NOT see
-engram serve                      # MCP stdio server: engram_query/explain/why/impact/
-                                  #   path/overview/note/lessons
+engram orient                     # compact project model + important unknowns
+engram serve                      # MCP stdio server: query, graph, orientation, model,
+                                  #   notes, and experience tools
 engram watch ~/my-project         # poll + incremental rebuild
 ```
 
-Everything lives in `<root>/.engram/engram.db` (SQLite, WAL). Requires SQLite
-≥ 3.43 (Python 3.11+ on any 2023+ distro is fine).
+Everything extracted lives in `<root>/.engram/engram.db` (SQLite, WAL). Durable
+agent reasoning and examination history live beside it in `ledger.db`. Requires
+SQLite ≥ 3.43 (Python 3.11+ on any 2023+ distro is fine).
+
+## Persistent project understanding
+
+`engram orient` starts an agent with purpose, components, main workflows,
+boundaries, declared commands, and important unknowns. Every item has a stable
+ID; `engram orient --show ID` expands its evidence and relationships without
+putting the whole model in the initial context.
+
+The agent—not Engram—authors architectural understanding. Claims and gaps are
+stored separately from extracted graph facts, with explicit evidence links:
+
+```bash
+engram model claim --kind responsibility --about TokenValidator \
+  --text "owns token signature validation" --evidence pkg/helper.py:36-43
+engram model gap --kind question --about TokenValidator \
+  --question "How are malformed tokens handled?" --claim CLAIM_ID
+engram model resolve GAP_ID --claim CLAIM_ID
+engram build . && engram model refresh
+```
+
+Citations support a claim; they do not prove it. Evidence keeps documentation,
+extracted, inferred, observed, and ambiguous provenance distinct. Refresh uses
+symbol or passage identity: unrelated line insertion only updates locations,
+while changed evidence marks linked claims stale and reopens dependent gaps.
+Unsupported assumptions automatically open linked gaps. MCP exposes the same
+lifecycle through `engram_orient`, `engram_model_claim`, `engram_model_gap`,
+`engram_model_resolve`, and `engram_model_refresh`.
 
 ## Why not graphify?
 
