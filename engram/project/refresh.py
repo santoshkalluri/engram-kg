@@ -93,7 +93,7 @@ def refresh_model(map_db: Path) -> dict:
             changed_claims: set[str] = set()
             claims = con.execute(
                 "SELECT c.*, e.id evidence_id, e.status evidence_status FROM model_claims c "
-                "LEFT JOIN model_claim_evidence ce ON ce.claim_id=c.id "
+                "LEFT JOIN model_claim_evidence ce ON ce.claim_id=c.id AND ce.dependency='supports' "
                 "LEFT JOIN model_evidence e ON e.id=ce.evidence_id ORDER BY c.id").fetchall()
             for row in claims:
                 if row["evidence_status"] == "current" or row["status"] not in ("active", "unsupported"):
@@ -110,7 +110,7 @@ def refresh_model(map_db: Path) -> dict:
                 "LEFT JOIN model_claims c ON c.id=gl.claim_id "
                 "LEFT JOIN model_evidence e ON e.id=gl.evidence_id "
                 "WHERE g.status='resolved' AND gl.dependency IN ('depends_on','supports','contradicts') "
-                "AND (c.status='stale' OR e.status IN ('stale','missing'))").fetchall()
+                "AND (c.status IN ('stale','retired') OR e.status IN ('stale','missing'))").fetchall()
             for row in gaps:
                 stats["reopened_gaps"] += 1
                 con.execute("UPDATE model_gaps SET status='open', resolved_at=NULL, updated_at=? WHERE id=?",

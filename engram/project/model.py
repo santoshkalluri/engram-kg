@@ -15,7 +15,8 @@ GAP_KINDS = {"question", "ambiguity", "conflict", "runtime", "assumption"}
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS model_claims (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, about TEXT NOT NULL, text TEXT NOT NULL,
-  status TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+  status TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  superseded_by TEXT);
 CREATE TABLE IF NOT EXISTS model_evidence (
   id TEXT PRIMARY KEY, origin TEXT NOT NULL, confidence TEXT, node_key TEXT,
   file_path TEXT NOT NULL, line_start INTEGER NOT NULL, line_end INTEGER NOT NULL,
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS model_evidence (
 CREATE TABLE IF NOT EXISTS model_claim_evidence (
   claim_id TEXT NOT NULL REFERENCES model_claims(id) ON DELETE CASCADE,
   evidence_id TEXT NOT NULL REFERENCES model_evidence(id) ON DELETE CASCADE,
+  dependency TEXT NOT NULL DEFAULT 'supports',
   PRIMARY KEY(claim_id, evidence_id));
 CREATE TABLE IF NOT EXISTS model_gaps (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, about TEXT NOT NULL, question TEXT NOT NULL,
@@ -47,6 +49,13 @@ def _open(map_db: Path, readonly: bool = False):
     if not readonly:
         con = ledger.open_ledger(Path(map_db))
         con.executescript(_SCHEMA)
+        claim_columns = {r[1] for r in con.execute("PRAGMA table_info(model_claims)")}
+        if "superseded_by" not in claim_columns:
+            con.execute("ALTER TABLE model_claims ADD COLUMN superseded_by TEXT")
+        link_columns = {r[1] for r in con.execute("PRAGMA table_info(model_claim_evidence)")}
+        if "dependency" not in link_columns:
+            con.execute("ALTER TABLE model_claim_evidence "
+                        "ADD COLUMN dependency TEXT NOT NULL DEFAULT 'supports'")
         con.execute("PRAGMA foreign_keys=ON")
         return con
     path = ledger.ledger_path(Path(map_db))
@@ -227,9 +236,156 @@ def resolve_gap(map_db: Path, gap_id: str, claim_id: str | None = None,
     return show_item(map_db, gap_id)
 
 
+def _capture_refs(map_db: Path, evidence: list[str] | tuple[str, ...]) -> list[dict]:
+    mcon = ledger.open_map(map_db)
+    try:
+        root = ledger._root(mcon, map_db)
+        return [capture_evidence(mcon, root, ref) for ref in evidence]
+    finally:
+        mcon.close()
+
+
+def _attach_claim_evidence(con, claim_id: str, captured: list[dict],
+                           evidence_ids: list[str] | tuple[str, ...], now: float) -> None:
+    for item in captured:
+        evidence_id = _insert_evidence(con, item, now)
+        con.execute("INSERT INTO model_claim_evidence(claim_id, evidence_id, dependency) "
+                    "VALUES(?,?,'supports')", (claim_id, evidence_id))
+    for evidence_id in evidence_ids:
+        row = con.execute("SELECT status FROM model_evidence WHERE id=?", (evidence_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"unknown evidence {evidence_id}")
+        if row["status"] != "current":
+            raise ValueError(f"evidence {evidence_id} is {row['status']}; expected current")
+        con.execute("INSERT INTO model_claim_evidence(claim_id, evidence_id, dependency) "
+                    "VALUES(?,?,'supports')", (claim_id, evidence_id))
+
+
+def _reopen_claim_gaps(con, claim_id: str, now: float) -> None:
+    rows = con.execute(
+        "SELECT * FROM model_gaps WHERE status='resolved' AND id IN "
+        "(SELECT gap_id FROM model_gap_links WHERE claim_id=? "
+        "AND dependency IN ('depends_on','supports','contradicts'))", (claim_id,)).fetchall()
+    for row in rows:
+        con.execute("UPDATE model_gaps SET status='open', resolved_at=NULL, updated_at=? WHERE id=?",
+                    (now, row["id"]))
+        _event(con, row["id"], "gap_reopened",
+               {"previous_status": "resolved", "claim_id": claim_id}, now)
+
+
+def review_claim(map_db: Path, claim_id: str,
+                 evidence: list[str] | tuple[str, ...] = (),
+                 evidence_ids: list[str] | tuple[str, ...] = ()) -> dict:
+    map_db = Path(map_db)
+    if not evidence and not evidence_ids:
+        raise ValueError("review requires current evidence")
+    captured = _capture_refs(map_db, evidence)
+    now = time.time()
+    con = _open(map_db)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        claim = _claim_row(con, claim_id)
+        if claim is None:
+            raise ValueError(f"unknown claim {claim_id}")
+        if claim["status"] != "stale":
+            raise ValueError(f"review requires a stale claim; current status is {claim['status']}")
+        con.execute("UPDATE model_claim_evidence SET dependency='superseded' WHERE claim_id=?",
+                    (claim_id,))
+        _attach_claim_evidence(con, claim_id, captured, evidence_ids, now)
+        con.execute("UPDATE model_claims SET status='active', updated_at=? WHERE id=?",
+                    (now, claim_id))
+        _event(con, claim_id, "claim_reviewed",
+               {"previous_status": "stale", "evidence_ids": evidence_ids}, now)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return show_item(map_db, claim_id)
+
+
+def retire_claim(map_db: Path, claim_id: str, reason: str) -> dict:
+    map_db = Path(map_db)
+    if not reason or not reason.strip():
+        raise ValueError("retirement reason is required")
+    now = time.time()
+    con = _open(map_db)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        claim = _claim_row(con, claim_id)
+        if claim is None:
+            raise ValueError(f"unknown claim {claim_id}")
+        if claim["status"] == "retired":
+            raise ValueError("claim is already retired")
+        con.execute("UPDATE model_claims SET status='retired', updated_at=? WHERE id=?",
+                    (now, claim_id))
+        _reopen_claim_gaps(con, claim_id, now)
+        _event(con, claim_id, "claim_retired",
+               {"previous_status": claim["status"], "reason": reason.strip()}, now)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return show_item(map_db, claim_id)
+
+
+def supersede_claim(map_db: Path, claim_id: str, text: str,
+                    kind: str | None = None, about: str | None = None,
+                    evidence: list[str] | tuple[str, ...] = (),
+                    evidence_ids: list[str] | tuple[str, ...] = ()) -> dict:
+    map_db = Path(map_db)
+    if not text.strip():
+        raise ValueError("replacement claim text is required")
+    if not evidence and not evidence_ids:
+        raise ValueError("supersession requires current evidence")
+    now = time.time()
+    con = _open(map_db)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        old = _claim_row(con, claim_id)
+        if old is None:
+            raise ValueError(f"unknown claim {claim_id}")
+        if old["status"] == "retired":
+            raise ValueError("cannot supersede a retired claim")
+        new_kind = kind or old["kind"]
+        new_about = about or old["about"]
+        if new_kind not in CLAIM_KINDS:
+            raise ValueError(f"unknown claim kind {new_kind!r}")
+        if not new_about.strip():
+            raise ValueError("replacement claim subject is required")
+        captured = _capture_refs(map_db, evidence)
+        replacement_id = "claim-" + uuid.uuid4().hex
+        con.execute(
+            "INSERT INTO model_claims(id, kind, about, text, status, created_at, updated_at) "
+            "VALUES(?,?,?,?,'active',?,?)",
+            (replacement_id, new_kind, new_about, text, now, now))
+        _attach_claim_evidence(con, replacement_id, captured, evidence_ids, now)
+        con.execute("UPDATE model_claim_evidence SET dependency='superseded' WHERE claim_id=?",
+                    (claim_id,))
+        con.execute("UPDATE model_claims SET status='retired', superseded_by=?, updated_at=? WHERE id=?",
+                    (replacement_id, now, claim_id))
+        _reopen_claim_gaps(con, claim_id, now)
+        _event(con, replacement_id, "claim_recorded",
+               {"kind": new_kind, "about": new_about, "text": text,
+                "supersedes": claim_id}, now)
+        _event(con, claim_id, "claim_superseded",
+               {"previous_status": old["status"], "replacement_id": replacement_id}, now)
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return show_item(map_db, replacement_id)
+
+
 def _evidence_for_claim(con, claim_id: str) -> list[dict]:
     return [dict(r) for r in con.execute(
-        "SELECT e.* FROM model_evidence e JOIN model_claim_evidence ce ON ce.evidence_id=e.id "
+        "SELECT e.*, ce.dependency FROM model_evidence e "
+        "JOIN model_claim_evidence ce ON ce.evidence_id=e.id "
         "WHERE ce.claim_id=? ORDER BY e.id", (claim_id,))]
 
 
