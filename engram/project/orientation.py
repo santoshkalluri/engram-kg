@@ -54,7 +54,7 @@ def _purpose(store) -> dict | None:
     if row is None:
         return None
     chunk = store.conn.execute(
-        "SELECT text FROM chunks WHERE node_id=? AND kind='doc' ORDER BY line_start LIMIT 1",
+        "SELECT text FROM chunks WHERE node_id=? ORDER BY line_start LIMIT 1",
         (row["id"],)).fetchone()
     text = chunk["text"] if chunk else row["name"]
     return {"id": row["key"], "origin": "documentation", "title": row["name"],
@@ -65,7 +65,7 @@ def _purpose(store) -> dict | None:
 def _commands(store, limit: int) -> list[dict]:
     rows = store.conn.execute(
         "SELECT c.node_id, c.line_start, c.line_end, c.text, f.path FROM chunks c "
-        "JOIN files f ON f.id=c.file_id WHERE c.kind='doc' "
+        "JOIN files f ON f.id=c.file_id WHERE f.kind='doc' "
         "AND f.path IN ('README.md','README.rst','README') ORDER BY c.line_start").fetchall()
     out = []
     for row in rows:

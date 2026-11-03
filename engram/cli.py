@@ -163,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     mc.add_argument("--about", required=True)
     mc.add_argument("--text", required=True)
     mc.add_argument("--evidence", action="append", default=[], help="FILE:LINE or FILE:A-B")
+    mc.add_argument("--evidence-id", action="append", default=[], help="reuse an existing evidence ID")
     mc.add_argument("--json", action="store_true")
     mg = msub.add_parser("gap", help="record an open project knowledge gap")
     mg.add_argument("--kind", required=True)
@@ -320,7 +321,8 @@ def main(argv: list[str] | None = None) -> int:
         from .project.refresh import refresh_model
         try:
             if args.model_cmd == "claim":
-                result = add_claim(store.db_path, args.kind, args.about, args.text, args.evidence)
+                result = add_claim(store.db_path, args.kind, args.about, args.text,
+                                   args.evidence, args.evidence_id)
             elif args.model_cmd == "gap":
                 result = add_gap(store.db_path, args.kind, args.about, args.question,
                                  args.claim, args.evidence)

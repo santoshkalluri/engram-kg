@@ -64,3 +64,15 @@ def test_resolve_requires_current_support(built):
                            evidence=["pkg/helper.py:12"])
     assert resolved["status"] == "resolved"
     assert resolved["resolution_text"] == "Documented responsibility"
+
+
+def test_one_citation_can_support_multiple_claims(built):
+    corpus, _store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    first = add_claim(db, "responsibility", "TokenValidator",
+                      "owns validation", ["pkg/helper.py:11-18"])
+    evidence_id = first["evidence"][0]["id"]
+    second = add_claim(db, "invariant", "TokenValidator",
+                       "validation always delegates to signature checks", [],
+                       evidence_ids=[evidence_id])
+    assert second["evidence"][0]["id"] == evidence_id

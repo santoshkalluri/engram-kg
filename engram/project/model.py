@@ -87,13 +87,14 @@ def _claim_row(con, claim_id: str):
 
 
 def add_claim(map_db: Path, kind: str, about: str, text: str,
-              evidence: list[str] | tuple[str, ...]) -> dict:
+              evidence: list[str] | tuple[str, ...],
+              evidence_ids: list[str] | tuple[str, ...] = ()) -> dict:
     map_db = Path(map_db)
     if kind not in CLAIM_KINDS:
         raise ValueError(f"unknown claim kind {kind!r}")
     if not about.strip() or not text.strip():
         raise ValueError("claim subject and text must be non-empty")
-    if kind != "assumption" and not evidence:
+    if kind != "assumption" and not evidence and not evidence_ids:
         raise ValueError("a reasoned claim requires at least one evidence reference")
     mcon = ledger.open_map(map_db)
     try:
@@ -106,7 +107,8 @@ def add_claim(map_db: Path, kind: str, about: str, text: str,
     con = _open(map_db)
     try:
         con.execute("BEGIN IMMEDIATE")
-        status = "unsupported" if kind == "assumption" and not captured else "active"
+        status = ("unsupported" if kind == "assumption" and not captured and not evidence_ids
+                  else "active")
         con.execute(
             "INSERT INTO model_claims(id, kind, about, text, status, created_at, updated_at) "
             "VALUES(?,?,?,?,?,?,?)", (claim_id, kind, about, text, status, now, now))
@@ -114,6 +116,14 @@ def add_claim(map_db: Path, kind: str, about: str, text: str,
                {"kind": kind, "about": about, "text": text, "status": status}, now)
         for item in captured:
             evidence_id = _insert_evidence(con, item, now)
+            con.execute("INSERT INTO model_claim_evidence(claim_id, evidence_id) VALUES(?,?)",
+                        (claim_id, evidence_id))
+        for evidence_id in evidence_ids:
+            row = con.execute("SELECT status FROM model_evidence WHERE id=?", (evidence_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"unknown evidence {evidence_id}")
+            if row["status"] != "current":
+                raise ValueError(f"evidence {evidence_id} is {row['status']}; expected current")
             con.execute("INSERT INTO model_claim_evidence(claim_id, evidence_id) VALUES(?,?)",
                         (claim_id, evidence_id))
         if status == "unsupported":

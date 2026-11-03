@@ -1,5 +1,6 @@
 import json
 
+from engram.pipeline import build
 from engram.project.model import add_claim, add_gap
 from engram.project.orientation import build_orientation, orientation_item
 from engram.project.render import render_orientation
@@ -16,6 +17,22 @@ def test_cold_orientation_is_compact_and_read_only(built):
     assert len(data["components"]) <= 2
     assert not ledger_db.exists()
     assert "PROJECT ORIENTATION" in render_orientation(data)
+
+
+def test_documentation_purpose_and_commands_use_file_kind(built):
+    corpus, store, _stats = built
+    (corpus / "README.md").write_text(
+        "# Demo\n\nDemo validates tokens.\n\n## Run\n\n```bash\npython -m pytest tests/ -q\n```\n")
+    store.close()
+    build(corpus, use_git=False)
+    from engram.store import Store
+    store = Store(corpus / ".engram" / "engram.db", readonly=True)
+    try:
+        data = build_orientation(store, corpus / ".engram" / "ledger.db")
+        assert "Demo validates tokens." in data["purpose"]["text"]
+        assert data["commands"][0]["text"] == "python -m pytest tests/ -q"
+    finally:
+        store.close()
 
 
 def test_orientation_expands_claim_with_evidence(built):

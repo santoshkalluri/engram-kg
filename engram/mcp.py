@@ -116,8 +116,9 @@ _TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "path": _PATH_PROP, "kind": {"type": "string"}, "about": {"type": "string"},
             "text": {"type": "string"},
-            "evidence": {"type": "array", "items": {"type": "string"}}},
-            "required": ["kind", "about", "text", "evidence"]},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+            "evidence_ids": {"type": "array", "items": {"type": "string"}}},
+            "required": ["kind", "about", "text"]},
     },
     {
         "name": "engram_model_gap",
@@ -251,7 +252,7 @@ class McpServer:
         if name == "engram_model_claim":
             from .project.model import add_claim
             result = add_claim(r.store.db_path, args["kind"], args["about"], args["text"],
-                               args.get("evidence", []))
+                               args.get("evidence", []), args.get("evidence_ids", []))
             return json.dumps(result, sort_keys=True)
         if name == "engram_model_gap":
             from .project.model import add_gap
