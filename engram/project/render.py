@@ -45,5 +45,9 @@ def render_orientation(data: dict) -> str:
     omitted = {k: v for k, v in data["omitted"].items() if v}
     if omitted:
         out.append("\nOMITTED FROM COMPACT VIEW: " + ", ".join(f"{k}={v}" for k, v in omitted.items()))
+    next_offset = data["workflow_page"]["next_offset"]
+    if next_offset is not None:
+        out.append(f"\nMORE WORKFLOWS: engram orient --workflow-offset {next_offset} "
+                   f"--workflow-limit {data['workflow_page']['limit']}")
     out.append("\nUse engram orient --show ID to inspect evidence and relationships.")
     return "\n".join(out)

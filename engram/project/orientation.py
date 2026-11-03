@@ -51,9 +51,11 @@ def _read_model(ledger_db: Path, limit: int) -> tuple[dict, list[dict], list[dic
         con.close()
 
 
-def _purpose_claim(ledger_db: Path) -> dict | None:
+def _purpose_claim(store, ledger_db: Path) -> dict | None:
     if not Path(ledger_db).exists():
         return None
+    root = Path(store.get_meta("root") or ".")
+    project_names = {"project", "repository", ".", "/", root.name.casefold(), str(root).casefold()}
     con = sqlite3.connect(f"file:{Path(ledger_db)}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
@@ -61,15 +63,45 @@ def _purpose_claim(ledger_db: Path) -> dict | None:
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_claims'").fetchone()
         if not exists:
             return None
-        row = con.execute(
+        rows = con.execute(
             "SELECT id, about, text, status FROM model_claims "
             "WHERE kind='purpose' AND status='active' "
-            "ORDER BY updated_at DESC, id DESC LIMIT 1").fetchone()
-        return None if row is None else {
-            "id": row["id"], "origin": "agent_claim", "about": row["about"],
-            "text": row["text"], "status": row["status"]}
+            "ORDER BY updated_at DESC, id DESC").fetchall()
+        for row in rows:
+            about = row["about"].strip().rstrip("/").casefold()
+            if about not in project_names:
+                continue
+            return {"id": row["id"], "origin": "agent_claim", "about": row["about"],
+                    "text": row["text"], "status": row["status"]}
+        return None
     finally:
         con.close()
+
+
+def _markdown_excerpt(text: str, limit: int = 800) -> tuple[str, int]:
+    if len(text) <= limit:
+        return text, 0
+    lines = text.splitlines(keepends=True)
+    selected: list[str] = []
+    size = 0
+    index = 0
+    while index < len(lines) and size + len(lines[index]) <= limit:
+        selected.append(lines[index])
+        size += len(lines[index])
+        index += 1
+    if not any(line.strip() and not line.lstrip().startswith(("#", "```")) for line in selected):
+        if index < len(lines):
+            selected.append(lines[index])
+            index += 1
+
+    def incomplete(value: str) -> bool:
+        return (value.count("[") != value.count("]") or
+                value.count("**") % 2 or value.count("```") % 2)
+
+    while index < len(lines) and incomplete("".join(selected)):
+        selected.append(lines[index])
+        index += 1
+    return "".join(selected), len(lines) - index
 
 
 def _purpose(store) -> dict | None:
@@ -83,9 +115,9 @@ def _purpose(store) -> dict | None:
     chunk = store.conn.execute(
         "SELECT text FROM chunks WHERE node_id=? ORDER BY line_start LIMIT 1",
         (row["id"],)).fetchone()
-    text = chunk["text"] if chunk else row["name"]
+    text, omitted_lines = _markdown_excerpt(chunk["text"] if chunk else row["name"])
     return {"id": row["key"], "origin": "documentation", "title": row["name"],
-            "text": text[:800], "file_path": row["path"],
+            "text": text, "omitted_lines": omitted_lines, "file_path": row["path"],
             "line_start": row["line_start"], "line_end": row["line_end"]}
 
 
@@ -164,8 +196,11 @@ def _source_fresh(store) -> bool:
         return False
 
 
-def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
+def build_orientation(store, ledger_db: Path, limit: int = 8,
+                      workflow_offset: int = 0, workflow_limit: int | None = None) -> dict:
     limit = max(1, min(int(limit), 100))
+    workflow_offset = max(0, int(workflow_offset))
+    page_size = limit if workflow_limit is None else max(1, min(int(workflow_limit), 100))
     model, claims, gaps = _read_model(Path(ledger_db), limit)
     community_total = store.conn.execute("SELECT COUNT(*) c FROM communities").fetchone()["c"]
     components = [dict(r) for r in store.conn.execute(
@@ -173,9 +208,11 @@ def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
         "ORDER BY size DESC, id LIMIT ?", (limit,))]
     for component in components:
         component["id"] = f"community-{component['id']}"
-    workflows = _workflows(store, limit)
-    workflow_total = store.conn.execute(
-        "SELECT COUNT(*) c FROM nodes WHERE meta LIKE '%\"entrypoint\"%'").fetchone()["c"]
+    all_workflows = _workflows(store, None)
+    workflow_total = len(all_workflows)
+    workflows = all_workflows[workflow_offset:workflow_offset + page_size]
+    next_workflow_offset = (workflow_offset + len(workflows)
+                            if workflow_offset + len(workflows) < workflow_total else None)
     boundaries = [dict(r) for r in store.conn.execute(
         "SELECT key, name, kind FROM nodes WHERE kind IN ('external','envvar') "
         "ORDER BY kind, key LIMIT ?", (limit,))]
@@ -195,9 +232,11 @@ def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
                       "model_refresh_required": model_refresh_required,
                       "model_last_graph_build": model["last_graph_build"],
                       "instruction": instruction},
-        "purpose": _purpose_claim(Path(ledger_db)) or _purpose(store),
+        "purpose": _purpose_claim(store, Path(ledger_db)) or _purpose(store),
         "components": components,
         "workflows": workflows,
+        "workflow_page": {"offset": workflow_offset, "limit": page_size,
+                          "total": workflow_total, "next_offset": next_workflow_offset},
         "boundaries": boundaries,
         "commands": commands,
         "model": model,
@@ -205,7 +244,7 @@ def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
         "gaps": gaps,
         "omitted": {
             "components": max(0, community_total - len(components)),
-            "workflows": max(0, workflow_total - len(workflows)),
+            "workflows": max(0, workflow_total - workflow_offset - len(workflows)),
             "boundaries": max(0, boundary_total - len(boundaries)),
             "claims": max(0, model["recorded_claims"] - len(claims)),
             "open_gaps": max(0, model["open_gaps"] - len(gaps)),

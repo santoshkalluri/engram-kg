@@ -108,7 +108,9 @@ _TOOLS = [
         "description": "Get compact project orientation or expand one item into its evidence.",
         "inputSchema": {"type": "object", "properties": {
             "path": _PATH_PROP, "show": {"type": "string"},
-            "limit": {"type": "integer", "description": "maximum items per section (default 8)"}}},
+            "limit": {"type": "integer", "description": "maximum items per section (default 8)"},
+            "workflow_offset": {"type": "integer", "description": "first workflow in this page"},
+            "workflow_limit": {"type": "integer", "description": "workflows per page (maximum 100)"}}},
     },
     {
         "name": "engram_model_claim",
@@ -253,7 +255,9 @@ class McpServer:
             from .project.orientation import build_orientation, orientation_item
             ledger_db = r.store.db_path.parent / "ledger.db"
             data = (orientation_item(r.store, ledger_db, args["show"]) if args.get("show") else
-                    build_orientation(r.store, ledger_db, int(args.get("limit", 8))))
+                    build_orientation(r.store, ledger_db, int(args.get("limit", 8)),
+                                      int(args.get("workflow_offset", 0)),
+                                      args.get("workflow_limit")))
             return json.dumps(data, sort_keys=True)
         if name == "engram_model_claim":
             from .project.model import add_claim

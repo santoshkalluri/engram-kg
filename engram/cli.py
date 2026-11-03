@@ -155,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("orient", help="compact project understanding and open knowledge gaps")
     p.add_argument("--show", help="expand one orientation, claim, evidence, or gap ID")
     p.add_argument("--limit", type=int, default=8, help="maximum items per section")
+    p.add_argument("--workflow-offset", type=int, default=0,
+                   help="first workflow in this page (default 0)")
+    p.add_argument("--workflow-limit", type=int,
+                   help="workflows per page (default: --limit, maximum 100)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
 
     p = sub.add_parser("model", help="record and refresh agent-developed project understanding")
@@ -312,7 +316,9 @@ def main(argv: list[str] | None = None) -> int:
         from .project.render import render_orientation
         ledger_db = store.db_path.parent / "ledger.db"
         data = (orientation_item(store, ledger_db, args.show) if args.show else
-                build_orientation(store, ledger_db, limit=args.limit))
+                build_orientation(store, ledger_db, limit=args.limit,
+                                  workflow_offset=args.workflow_offset,
+                                  workflow_limit=args.workflow_limit))
         if args.json:
             print(json.dumps(data, sort_keys=True))
         elif args.show:
