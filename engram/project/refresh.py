@@ -109,7 +109,8 @@ def refresh_model(map_db: Path) -> dict:
                 "SELECT DISTINCT g.* FROM model_gaps g JOIN model_gap_links gl ON gl.gap_id=g.id "
                 "LEFT JOIN model_claims c ON c.id=gl.claim_id "
                 "LEFT JOIN model_evidence e ON e.id=gl.evidence_id "
-                "WHERE g.status='resolved' AND (c.status='stale' OR e.status IN ('stale','missing'))").fetchall()
+                "WHERE g.status='resolved' AND gl.dependency IN ('depends_on','supports','contradicts') "
+                "AND (c.status='stale' OR e.status IN ('stale','missing'))").fetchall()
             for row in gaps:
                 stats["reopened_gaps"] += 1
                 con.execute("UPDATE model_gaps SET status='open', resolved_at=NULL, updated_at=? WHERE id=?",
@@ -117,6 +118,13 @@ def refresh_model(map_db: Path) -> dict:
                 _event(con, row["id"], "gap_reopened",
                        {"previous_status": "resolved", "resolution_text": row["resolution_text"],
                         "resolving_claim_id": row["resolving_claim_id"]}, now)
+            stamp_row = mcon.execute("SELECT value FROM meta WHERE key='last_build'").fetchone()
+            if stamp_row is None or not stamp_row["value"]:
+                raise ValueError("graph build metadata is missing; run engram build")
+            con.execute("INSERT INTO model_state(key, value) VALUES('last_graph_build', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (stamp_row["value"],))
+            _event(con, "model", "model_refreshed",
+                   {"graph_build": stamp_row["value"], **stats}, now)
             con.commit()
             return stats
         except Exception:

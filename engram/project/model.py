@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS model_gap_links (
 CREATE TABLE IF NOT EXISTS model_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, event TEXT NOT NULL,
   details TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS model_state (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -201,6 +203,11 @@ def resolve_gap(map_db: Path, gap_id: str, claim_id: str | None = None,
         if claim is None and not captured:
             raise ValueError("resolution text requires new evidence")
         resolution = text.strip() if text and text.strip() else claim["text"]
+        con.execute("UPDATE model_gap_links SET dependency='superseded' "
+                    "WHERE gap_id=? AND dependency!='superseded'", (gap_id,))
+        if claim_id is not None:
+            con.execute("INSERT INTO model_gap_links(gap_id, claim_id, dependency) VALUES(?,?,'supports')",
+                        (gap_id, claim_id))
         for item in captured:
             evidence_id = _insert_evidence(con, item, now)
             con.execute("INSERT INTO model_gap_links(gap_id, evidence_id, dependency) VALUES(?,?,'supports')",

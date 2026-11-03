@@ -5,6 +5,8 @@ def render_orientation(data: dict) -> str:
     out = ["PROJECT ORIENTATION", data["freshness"]["map"]]
     if not data["freshness"]["source_current"]:
         out.append("SOURCE CHANGED: " + data["freshness"]["instruction"])
+    elif data["freshness"]["model_refresh_required"]:
+        out.append("MODEL REFRESH REQUIRED: " + data["freshness"]["instruction"])
     purpose = data.get("purpose")
     out.append("\nPURPOSE")
     out.append(f"  {purpose['text']} [{purpose['id']}; documentation]" if purpose else
@@ -26,7 +28,8 @@ def render_orientation(data: dict) -> str:
     if data["model"]["cold"]:
         out.append("  No agent-authored understanding recorded yet.")
     for claim in data["claims"]:
-        out.append(f"  {claim['id']}  [{claim['kind']}; {claim['status']}] {claim['text']}")
+        warning = "; refresh required" if claim["refresh_required"] else ""
+        out.append(f"  {claim['id']}  [{claim['kind']}; {claim['status']}{warning}] {claim['text']}")
     out.append("\nIMPORTANT UNKNOWNS")
     if data["gaps"]:
         out.extend(f"  {g['id']}  [{g['kind']}] {g['question']}" for g in data["gaps"])

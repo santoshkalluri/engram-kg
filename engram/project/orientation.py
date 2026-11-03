@@ -13,7 +13,8 @@ from .model import show_item
 
 def _read_model(ledger_db: Path, limit: int) -> tuple[dict, list[dict], list[dict]]:
     empty = {"cold": True, "recorded_claims": 0, "open_gaps": 0,
-             "stale_claims": 0, "unsupported_assumptions": 0}, [], []
+             "stale_claims": 0, "unsupported_assumptions": 0,
+             "last_graph_build": None}, [], []
     if not Path(ledger_db).exists():
         return empty
     con = sqlite3.connect(f"file:{Path(ledger_db)}?mode=ro", uri=True)
@@ -36,10 +37,15 @@ def _read_model(ledger_db: Path, limit: int) -> tuple[dict, list[dict], list[dic
         gaps = [dict(r) for r in con.execute(
             "SELECT id, kind, about, question, status, resolution_text, resolving_claim_id "
             "FROM model_gaps WHERE status='open' ORDER BY updated_at DESC, id LIMIT ?", (limit,))]
+        has_state = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_state'").fetchone()
+        state = (con.execute("SELECT value FROM model_state WHERE key='last_graph_build'").fetchone()
+                 if has_state else None)
         model = {"cold": counts["total"] == 0 and gap_total == 0,
                  "recorded_claims": counts["total"], "open_gaps": open_gaps,
                  "stale_claims": counts["stale"] or 0,
-                 "unsupported_assumptions": counts["unsupported"] or 0}
+                 "unsupported_assumptions": counts["unsupported"] or 0,
+                 "last_graph_build": state["value"] if state else None}
         return model, claims, gaps
     finally:
         con.close()
@@ -145,9 +151,18 @@ def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
         "SELECT COUNT(*) c FROM nodes WHERE kind IN ('external','envvar')").fetchone()["c"]
     commands = _commands(store, limit)
     source_fresh = _source_fresh(store)
+    model_refresh_required = (not model["cold"] and
+                              (not source_fresh or model["last_graph_build"] != store.get_meta("last_build")))
+    for claim in claims:
+        claim["refresh_required"] = model_refresh_required
+    instruction = ("run engram build, then engram model refresh" if not source_fresh else
+                   "run engram model refresh to revalidate recorded understanding"
+                   if model_refresh_required else None)
     return {
         "freshness": {"map": describe(store), "source_current": source_fresh,
-                      "instruction": None if source_fresh else "run engram build, then engram model refresh"},
+                      "model_refresh_required": model_refresh_required,
+                      "model_last_graph_build": model["last_graph_build"],
+                      "instruction": instruction},
         "purpose": _purpose(store),
         "components": components,
         "workflows": workflows,
