@@ -66,3 +66,33 @@ def test_next_capsule_and_resolution_progress(built, capsys):
     refresh_model(db)
     assert next_gap(db)["status"] == "empty"
     store.close()
+
+
+def test_next_reads_legacy_claim_evidence_links(built, capsys):
+    import sqlite3
+
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    claim = add_claim(db, "responsibility", "TokenValidator",
+                      "owns validation", ["pkg/helper.py:11-18"])
+    gap = add_gap(db, "question", "TokenValidator", "Who owns validation?",
+                  [claim["id"]], [])
+    refresh_model(db)
+    con = sqlite3.connect(db.parent / "ledger.db")
+    con.execute("ALTER TABLE model_claim_evidence DROP COLUMN dependency")
+    con.commit()
+    con.close()
+
+    result = next_gap(db)
+    assert result["status"] == "selected"
+    assert result["gap"]["id"] == gap["id"]
+    assert result["evidence"][0]["node_key"] == "pkg/helper.py::TokenValidator"
+    assert cli_main(["--db", str(db), "model", "next", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["gap"]["id"] == gap["id"]
+    response = McpServer(db).handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                    "params": {"name": "engram_model_next", "arguments": {}}})
+    assert not response["result"].get("isError")
+    con = sqlite3.connect(db.parent / "ledger.db")
+    assert "dependency" not in {r[1] for r in con.execute("PRAGMA table_info(model_claim_evidence)")}
+    con.close()
+    store.close()

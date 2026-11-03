@@ -83,6 +83,8 @@ def next_gap(map_db: Path) -> dict:
                 "SELECT * FROM model_gaps WHERE status='open' ORDER BY created_at, id")]
             if not gaps:
                 return _empty(freshness)
+            link_columns = {r[1] for r in con.execute("PRAGMA table_info(model_claim_evidence)")}
+            dependency_filter = "dependency='supports' AND " if "dependency" in link_columns else ""
             candidates = []
             for gap in gaps:
                 links = con.execute(
@@ -98,8 +100,8 @@ def next_gap(map_db: Path) -> dict:
                 evidence_ids = set(direct_evidence_ids)
                 if claim_ids:
                     evidence_ids |= {r["evidence_id"] for r in con.execute(
-                        f"SELECT evidence_id FROM model_claim_evidence WHERE dependency='supports' "
-                        f"AND claim_id IN ({','.join('?' * len(claim_ids))})", claim_ids)}
+                        f"SELECT evidence_id FROM model_claim_evidence WHERE {dependency_filter}"
+                        f"claim_id IN ({','.join('?' * len(claim_ids))})", claim_ids)}
                 evidence = []
                 if evidence_ids:
                     ids = sorted(evidence_ids)
