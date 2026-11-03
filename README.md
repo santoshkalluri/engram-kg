@@ -68,15 +68,23 @@ engram model gap --kind question --about TokenValidator \
   --question "How are malformed tokens handled?" --claim CLAIM_ID
 engram model resolve GAP_ID --claim CLAIM_ID
 engram build . && engram model refresh
+engram model review CLAIM_ID --evidence pkg/helper.py:36-43
+engram model supersede CLAIM_ID --text "updated explanation" \
+  --evidence pkg/helper.py:36-43
+engram model retire CLAIM_ID --reason "no longer applicable"
 ```
 
 Citations support a claim; they do not prove it. Evidence keeps documentation,
 extracted, inferred, observed, and ambiguous provenance distinct. Refresh uses
 symbol or passage identity: unrelated line insertion only updates locations,
 while changed evidence marks linked claims stale and reopens dependent gaps.
-Unsupported assumptions automatically open linked gaps. MCP exposes the same
-lifecycle through `engram_orient`, `engram_model_claim`, `engram_model_gap`,
-`engram_model_resolve`, and `engram_model_refresh`.
+Review revalidates a stale claim with current evidence; supersession creates an
+atomic replacement; retirement preserves history and reopens dependent resolved
+gaps. Review never resolves a gap automatically. Unsupported assumptions
+automatically open linked gaps. MCP exposes the same lifecycle through
+`engram_orient`, `engram_model_claim`, `engram_model_gap`,
+`engram_model_resolve`, `engram_model_review`, `engram_model_supersede`,
+`engram_model_retire`, and `engram_model_refresh`.
 
 ## Why not graphify?
 

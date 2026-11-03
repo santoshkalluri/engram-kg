@@ -6,7 +6,7 @@
   engram path A B [--any]         call chain A -> B (or any-relation path)
   engram overview                  central nodes + communities
   engram orient [--show ID]        compact project model; expand one item
-  engram model claim|gap|resolve|refresh
+  engram model claim|gap|resolve|review|supersede|retire|refresh
                                    persistent agent-developed understanding
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
@@ -185,6 +185,27 @@ def main(argv: list[str] | None = None) -> int:
     mr.add_argument("--text", help="resolution text")
     mr.add_argument("--evidence", action="append", default=[], help="FILE:LINE or FILE:A-B")
     mr.add_argument("--json", action="store_true")
+    mv = msub.add_parser("review", help="revalidate a stale claim with current evidence")
+    mv.add_argument("claim_id")
+    mv.add_argument("--evidence", action="append", default=[],
+                    help="current source range; repeat for multiple citations")
+    mv.add_argument("--evidence-id", action="append", default=[],
+                    help="existing current evidence ID; repeatable")
+    mv.add_argument("--json", action="store_true")
+    mt = msub.add_parser("retire", help="retire a claim and reopen dependent gaps")
+    mt.add_argument("claim_id")
+    mt.add_argument("--reason", required=True)
+    mt.add_argument("--json", action="store_true")
+    ms = msub.add_parser("supersede", help="replace a claim atomically")
+    ms.add_argument("claim_id")
+    ms.add_argument("--text", required=True)
+    ms.add_argument("--kind", choices=sorted(CLAIM_KINDS))
+    ms.add_argument("--about")
+    ms.add_argument("--evidence", action="append", default=[],
+                    help="current source range; repeat for multiple citations")
+    ms.add_argument("--evidence-id", action="append", default=[],
+                    help="existing current evidence ID; repeatable")
+    ms.add_argument("--json", action="store_true")
     mf = msub.add_parser("refresh", help="refresh evidence after a graph rebuild")
     mf.add_argument("--json", action="store_true")
 
@@ -326,7 +347,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(render_orientation(data))
     elif args.cmd == "model":
-        from .project.model import add_claim, add_gap, resolve_gap
+        from .project.model import (
+            add_claim, add_gap, resolve_gap, retire_claim, review_claim, supersede_claim,
+        )
         from .project.refresh import refresh_model
         try:
             if args.model_cmd == "claim":
@@ -338,6 +361,14 @@ def main(argv: list[str] | None = None) -> int:
             elif args.model_cmd == "resolve":
                 result = resolve_gap(store.db_path, args.gap_id, args.claim,
                                      args.text, args.evidence)
+            elif args.model_cmd == "review":
+                result = review_claim(store.db_path, args.claim_id,
+                                      args.evidence, args.evidence_id)
+            elif args.model_cmd == "retire":
+                result = retire_claim(store.db_path, args.claim_id, args.reason)
+            elif args.model_cmd == "supersede":
+                result = supersede_claim(store.db_path, args.claim_id, args.text,
+                                         args.kind, args.about, args.evidence, args.evidence_id)
             else:
                 result = refresh_model(store.db_path)
         except (ValueError, OSError) as e:

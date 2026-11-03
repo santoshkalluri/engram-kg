@@ -148,6 +148,32 @@ _TOOLS = [
             "required": ["gap_id"]},
     },
     {
+        "name": "engram_model_review",
+        "description": "Revalidate a stale claim with current evidence.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "claim_id": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+            "evidence_ids": {"type": "array", "items": {"type": "string"}}},
+            "required": ["claim_id"]},
+    },
+    {
+        "name": "engram_model_retire",
+        "description": "Retire a claim and reopen dependent gaps.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "claim_id": {"type": "string"}, "reason": {"type": "string"}},
+            "required": ["claim_id", "reason"]},
+    },
+    {
+        "name": "engram_model_supersede",
+        "description": "Atomically replace a claim with current evidence.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "claim_id": {"type": "string"}, "text": {"type": "string"},
+            "kind": {"type": "string"}, "about": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+            "evidence_ids": {"type": "array", "items": {"type": "string"}}},
+            "required": ["claim_id", "text"]},
+    },
+    {
         "name": "engram_model_refresh",
         "description": "Refresh model evidence after a successful graph rebuild.",
         "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
@@ -273,6 +299,21 @@ class McpServer:
             from .project.model import resolve_gap
             result = resolve_gap(r.store.db_path, args["gap_id"], args.get("claim_id"),
                                  args.get("text"), args.get("evidence", []))
+            return json.dumps(result, sort_keys=True)
+        if name == "engram_model_review":
+            from .project.model import review_claim
+            result = review_claim(r.store.db_path, args["claim_id"],
+                                  args.get("evidence", []), args.get("evidence_ids", []))
+            return json.dumps(result, sort_keys=True)
+        if name == "engram_model_retire":
+            from .project.model import retire_claim
+            return json.dumps(retire_claim(r.store.db_path, args["claim_id"], args["reason"]),
+                              sort_keys=True)
+        if name == "engram_model_supersede":
+            from .project.model import supersede_claim
+            result = supersede_claim(r.store.db_path, args["claim_id"], args["text"],
+                                     args.get("kind"), args.get("about"),
+                                     args.get("evidence", []), args.get("evidence_ids", []))
             return json.dumps(result, sort_keys=True)
         if name == "engram_model_refresh":
             from .project.refresh import refresh_model

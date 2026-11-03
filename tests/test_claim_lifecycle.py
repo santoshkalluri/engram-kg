@@ -74,3 +74,57 @@ def test_invalid_lifecycle_operations_do_not_partially_write(built):
     assert current["status"] == "active" and current["superseded_by"] is None
     assert all(e["dependency"] == "supports" for e in current["evidence"])
     store.close()
+
+
+def test_cli_lifecycle_roundtrip(built, capsys):
+    import json
+    from engram.cli import main as cli_main
+    from engram.project.model import _open
+
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    claim = add_claim(db, "invariant", "TokenValidator.check_signature",
+                      "short tokens are rejected", ["pkg/helper.py:17-18"])
+    con = _open(db)
+    con.execute("UPDATE model_claims SET status='stale' WHERE id=?", (claim["id"],))
+    con.commit()
+    con.close()
+    assert cli_main(["--db", str(db), "model", "review", claim["id"],
+                     "--evidence", "pkg/helper.py:17-18", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "active"
+    assert cli_main(["--db", str(db), "model", "supersede", claim["id"],
+                     "--text", "replacement explanation", "--evidence",
+                     "pkg/helper.py:17-18", "--json"]) == 0
+    replacement = json.loads(capsys.readouterr().out)
+    assert cli_main(["--db", str(db), "model", "retire", replacement["id"],
+                     "--reason", "no longer applicable", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "retired"
+    assert cli_main(["--db", str(db), "model", "retire", claim["id"],
+                     "--reason", " ", "--json"]) == 1
+    store.close()
+
+
+def test_mcp_lifecycle_tools_roundtrip(built):
+    import json
+    from engram.mcp import McpServer
+
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    srv = McpServer(db)
+    tools = srv.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    assert {"engram_model_review", "engram_model_retire", "engram_model_supersede"} <= {
+        tool["name"] for tool in tools}
+    claim = add_claim(db, "invariant", "TokenValidator.check_signature",
+                      "short tokens are rejected", ["pkg/helper.py:17-18"])
+    response = srv.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "engram_model_supersede", "arguments": {
+            "claim_id": claim["id"], "text": "replacement through MCP",
+            "evidence": ["pkg/helper.py:17-18"]}}})
+    assert not response["result"].get("isError")
+    replacement = json.loads(response["result"]["content"][0]["text"])
+    assert replacement["status"] == "active"
+    retired = srv.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "engram_model_retire", "arguments": {
+            "claim_id": replacement["id"], "reason": "finished"}}})
+    assert json.loads(retired["result"]["content"][0]["text"])["status"] == "retired"
+    store.close()
