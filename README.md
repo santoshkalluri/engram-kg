@@ -66,6 +66,7 @@ engram model claim --kind responsibility --about TokenValidator \
   --text "owns token signature validation" --evidence pkg/helper.py:36-43
 engram model gap --kind question --about TokenValidator \
   --question "How are malformed tokens handled?" --claim CLAIM_ID
+engram model next                  # prioritized evidence capsule; read-only
 engram model resolve GAP_ID --claim CLAIM_ID
 engram build . && engram model refresh
 engram model review CLAIM_ID --evidence pkg/helper.py:36-43
@@ -80,11 +81,13 @@ symbol or passage identity: unrelated line insertion only updates locations,
 while changed evidence marks linked claims stale and reopens dependent gaps.
 Review revalidates a stale claim with current evidence; supersession creates an
 atomic replacement; retirement preserves history and reopens dependent resolved
-gaps. Review never resolves a gap automatically. Unsupported assumptions
-automatically open linked gaps. MCP exposes the same lifecycle through
-`engram_orient`, `engram_model_claim`, `engram_model_gap`,
-`engram_model_resolve`, `engram_model_review`, `engram_model_supersede`,
-`engram_model_retire`, and `engram_model_refresh`.
+gaps. Review never resolves a gap automatically. `model next` deterministically
+selects an open gap and explains its priority, evidence, and next actions; it
+returns empty when no gaps remain and refuses stale selection until refresh.
+Unsupported assumptions automatically open linked gaps. MCP exposes the same
+lifecycle through `engram_orient`, `engram_model_next`, `engram_model_claim`,
+`engram_model_gap`, `engram_model_resolve`, `engram_model_review`,
+`engram_model_supersede`, `engram_model_retire`, and `engram_model_refresh`.
 
 ## Why not graphify?
 

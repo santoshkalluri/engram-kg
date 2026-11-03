@@ -148,6 +148,11 @@ _TOOLS = [
             "required": ["gap_id"]},
     },
     {
+        "name": "engram_model_next",
+        "description": "Select the next open investigation gap with evidence and priority reasons.",
+        "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
+    },
+    {
         "name": "engram_model_review",
         "description": "Revalidate a stale claim with current evidence.",
         "inputSchema": {"type": "object", "properties": {
@@ -300,6 +305,9 @@ class McpServer:
             result = resolve_gap(r.store.db_path, args["gap_id"], args.get("claim_id"),
                                  args.get("text"), args.get("evidence", []))
             return json.dumps(result, sort_keys=True)
+        if name == "engram_model_next":
+            from .project.next import next_gap
+            return json.dumps(next_gap(r.store.db_path), sort_keys=True)
         if name == "engram_model_review":
             from .project.model import review_claim
             result = review_claim(r.store.db_path, args["claim_id"],

@@ -6,7 +6,7 @@
   engram path A B [--any]         call chain A -> B (or any-relation path)
   engram overview                  central nodes + communities
   engram orient [--show ID]        compact project model; expand one item
-  engram model claim|gap|resolve|review|supersede|retire|refresh
+  engram model next|claim|gap|resolve|review|supersede|retire|refresh
                                    persistent agent-developed understanding
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
@@ -206,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     ms.add_argument("--evidence-id", action="append", default=[],
                     help="existing current evidence ID; repeatable")
     ms.add_argument("--json", action="store_true")
+    mn = msub.add_parser("next", help="select the next open investigation gap")
+    mn.add_argument("--json", action="store_true")
     mf = msub.add_parser("refresh", help="refresh evidence after a graph rebuild")
     mf.add_argument("--json", action="store_true")
 
@@ -369,14 +371,21 @@ def main(argv: list[str] | None = None) -> int:
             elif args.model_cmd == "supersede":
                 result = supersede_claim(store.db_path, args.claim_id, args.text,
                                          args.kind, args.about, args.evidence, args.evidence_id)
+            elif args.model_cmd == "next":
+                from .project.next import next_gap
+                result = next_gap(store.db_path)
             else:
                 result = refresh_model(store.db_path)
         except (ValueError, OSError) as e:
             print(f"error: {e}", file=sys.stderr)
             store.close()
             return 1
-        print(json.dumps(result, sort_keys=True) if args.json else
-              json.dumps(result, indent=2, sort_keys=True))
+        if args.model_cmd == "next" and not args.json:
+            from .project.next import render_next
+            print(render_next(result))
+        else:
+            print(json.dumps(result, sort_keys=True) if args.json else
+                  json.dumps(result, indent=2, sort_keys=True))
     elif args.cmd == "note":
         from .memory import add_note
         try:
