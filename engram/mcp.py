@@ -149,7 +149,7 @@ _TOOLS = [
     },
     {
         "name": "engram_model_next",
-        "description": "Select the next open investigation gap with evidence and priority reasons.",
+        "description": "Select an open gap or unmodeled component with evidence and priority reasons.",
         "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
     },
     {

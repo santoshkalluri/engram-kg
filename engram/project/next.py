@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .. import ledger
 from ..store import Store
+from .coverage import unmodeled
 from .orientation import build_orientation
 
 _KIND_WEIGHT = {"assumption": 40, "conflict": 35, "runtime": 30, "ambiguity": 20, "question": 10}
@@ -64,6 +65,29 @@ def _graph_context(store, about: str) -> tuple[list[dict], list[dict], list[str]
     return subjects, relations, uncertainties
 
 
+def _unmodeled_next(store, freshness: dict, items: list[dict]) -> dict:
+    item = items[0]
+    subjects, relations, uncertainties = _graph_context(store, item["key"])
+    return {
+        "status": "unmodeled",
+        "freshness": freshness,
+        "gap": {"id": f"unmodeled-{item['id']}", "kind": "unmodeled",
+                "about": item["key"], "status": "open",
+                "question": f"What does {item['key']} do, and what invariants or dependencies matter?"},
+        "selection": {"score": item["priority"], "reasons": item["reasons"]},
+        "claims": [],
+        "evidence": [],
+        "subjects": subjects,
+        "relations": relations,
+        "uncertainties": ["no recorded claim or gap covers this subject"] + uncertainties,
+        "actions": [
+            f"source: inspect {item['path']}:{item['line_start']} and its graph relations",
+            f"record: use engram model claim --about {item['key']} with current evidence",
+            f"optional: record a specific gap with engram model gap --about {item['key']}",
+        ],
+    }
+
+
 def next_gap(map_db: Path) -> dict:
     map_db = Path(map_db)
     store = Store(map_db, readonly=True)
@@ -74,7 +98,8 @@ def next_gap(map_db: Path) -> dict:
             return {"status": "refresh_required", "freshness": freshness,
                     "instruction": freshness["instruction"]}
         if orientation["model"]["cold"]:
-            return _empty(freshness)
+            return (_unmodeled_next(store, freshness, orientation["unmodeled"])
+                    if orientation["unmodeled"] else _empty(freshness))
         ledger_db = map_db.parent / "ledger.db"
         con = sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True)
         con.row_factory = sqlite3.Row
@@ -82,7 +107,8 @@ def next_gap(map_db: Path) -> dict:
             gaps = [dict(r) for r in con.execute(
                 "SELECT * FROM model_gaps WHERE status='open' ORDER BY created_at, id")]
             if not gaps:
-                return _empty(freshness)
+                return (_unmodeled_next(store, freshness, orientation["unmodeled"])
+                        if orientation["unmodeled"] else _empty(freshness))
             link_columns = {r[1] for r in con.execute("PRAGMA table_info(model_claim_evidence)")}
             dependency_filter = "dependency='supports' AND " if "dependency" in link_columns else ""
             candidates = []

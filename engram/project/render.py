@@ -35,6 +35,12 @@ def render_orientation(data: dict) -> str:
         out.extend(f"  {g['id']}  [{g['kind']}] {g['question']}" for g in data["gaps"])
     else:
         out.append("  No open gaps recorded.")
+    out.append("\nUNMODELED AREAS")
+    if data["unmodeled"]:
+        for item in data["unmodeled"]:
+            out.append(f"  {item['key']}  [priority {item['priority']}: {', '.join(item['reasons'])}]")
+    else:
+        out.append("  No unmodeled callable components detected.")
     if data["boundaries"]:
         out.append("\nBOUNDARIES")
         out.extend(f"  {b['key']}  [{b['kind']}]" for b in data["boundaries"])

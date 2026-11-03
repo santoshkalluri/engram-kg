@@ -81,9 +81,11 @@ symbol or passage identity: unrelated line insertion only updates locations,
 while changed evidence marks linked claims stale and reopens dependent gaps.
 Review revalidates a stale claim with current evidence; supersession creates an
 atomic replacement; retirement preserves history and reopens dependent resolved
-gaps. Review never resolves a gap automatically. `model next` deterministically
-selects an open gap and explains its priority, evidence, and next actions; it
-returns empty when no gaps remain and refuses stale selection until refresh.
+gaps. Review never resolves a gap automatically. Orientation also lists important
+unmodeled callable components so an accurate but thin model does not look
+complete. `model next` selects an open gap first, then an unmodeled component,
+and explains priority, evidence, and next actions. It returns empty only when
+both are exhausted and refuses stale selection until refresh.
 Unsupported assumptions automatically open linked gaps. MCP exposes the same
 lifecycle through `engram_orient`, `engram_model_next`, `engram_model_claim`,
 `engram_model_gap`, `engram_model_resolve`, `engram_model_review`,

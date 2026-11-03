@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..freshness import describe
 from ..scan import scan, sha256_file
+from .coverage import unmodeled
 from .model import show_item
 
 
@@ -227,6 +228,8 @@ def build_orientation(store, ledger_db: Path, limit: int = 8,
     instruction = ("run engram build, then engram model refresh" if not source_fresh else
                    "run engram model refresh to revalidate recorded understanding"
                    if model_refresh_required else None)
+    unmodeled_items, unmodeled_total = unmodeled(store, Path(ledger_db), limit)
+    model["unmodeled_callables"] = unmodeled_total
     return {
         "freshness": {"map": describe(store), "source_current": source_fresh,
                       "model_refresh_required": model_refresh_required,
@@ -242,8 +245,10 @@ def build_orientation(store, ledger_db: Path, limit: int = 8,
         "model": model,
         "claims": claims,
         "gaps": gaps,
+        "unmodeled": unmodeled_items,
         "omitted": {
             "components": max(0, community_total - len(components)),
+            "unmodeled": max(0, unmodeled_total - len(unmodeled_items)),
             "workflows": max(0, workflow_total - workflow_offset - len(workflows)),
             "boundaries": max(0, boundary_total - len(boundaries)),
             "claims": max(0, model["recorded_claims"] - len(claims)),

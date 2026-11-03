@@ -7,10 +7,10 @@ from engram.project.next import next_gap, render_next
 from engram.project.refresh import refresh_model
 
 
-def test_next_empty_cold_model_does_not_create_ledger(built):
+def test_next_cold_model_exposes_unmodeled_without_creating_ledger(built):
     corpus, _store, _stats = built
     result = next_gap(corpus / ".engram" / "engram.db")
-    assert result["status"] == "empty"
+    assert result["status"] == "unmodeled"
     assert not (corpus / ".engram" / "ledger.db").exists()
 
 
@@ -64,7 +64,7 @@ def test_next_capsule_and_resolution_progress(built, capsys):
 
     resolve_gap(db, gap["id"], claim_id=claim["id"])
     refresh_model(db)
-    assert next_gap(db)["status"] == "empty"
+    assert next_gap(db)["status"] == "unmodeled"
     store.close()
 
 
