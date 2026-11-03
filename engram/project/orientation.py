@@ -51,6 +51,27 @@ def _read_model(ledger_db: Path, limit: int) -> tuple[dict, list[dict], list[dic
         con.close()
 
 
+def _purpose_claim(ledger_db: Path) -> dict | None:
+    if not Path(ledger_db).exists():
+        return None
+    con = sqlite3.connect(f"file:{Path(ledger_db)}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        exists = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_claims'").fetchone()
+        if not exists:
+            return None
+        row = con.execute(
+            "SELECT id, about, text, status FROM model_claims "
+            "WHERE kind='purpose' AND status='active' "
+            "ORDER BY updated_at DESC, id DESC LIMIT 1").fetchone()
+        return None if row is None else {
+            "id": row["id"], "origin": "agent_claim", "about": row["about"],
+            "text": row["text"], "status": row["status"]}
+    finally:
+        con.close()
+
+
 def _purpose(store) -> dict | None:
     row = store.conn.execute(
         "SELECT n.id, n.key, n.name, n.line_start, n.line_end, f.path "
@@ -89,7 +110,8 @@ def _commands(store, limit: int) -> list[dict]:
 
 def _workflows(store, limit: int | None) -> list[dict]:
     entries = store.conn.execute(
-        "SELECT id, key, meta FROM nodes WHERE meta LIKE '%\"entrypoint\"%' ORDER BY key").fetchall()
+        "SELECT n.id, n.key, n.meta, f.path FROM nodes n LEFT JOIN files f ON f.id=n.file_id "
+        "WHERE n.meta LIKE '%\"entrypoint\"%' ORDER BY n.key").fetchall()
     workflows = []
     for entry in entries:
         queue = deque([(entry["id"], 0)])
@@ -112,11 +134,21 @@ def _workflows(store, limit: int | None) -> list[dict]:
                     queue.append((row["dst"], depth + 1))
                 if len(connections) >= 24:
                     break
+        path_parts = set((entry["path"] or "").split("/"))
+        development = bool(path_parts & {"bench", "tests", "fixture", "fixtures"})
+        entry_kind = (entry["meta"] or "").lower()
+        application = any(word in entry_kind for word in ("__main__", "cli", "route", "http"))
         workflows.append({
             "id": "workflow-" + hashlib.sha256(entry["key"].encode()).hexdigest()[:16],
             "entrypoint": entry["key"], "connections": connections,
+            "category": "development" if development else "production",
+            "_application": application,
             "uncertain": any(c["confidence"] in ("INFERRED", "AMBIGUOUS") for c in connections),
         })
+    workflows.sort(key=lambda w: (w["category"] == "development", not w["_application"],
+                                  -len(w["connections"]), w["entrypoint"]))
+    for workflow in workflows:
+        del workflow["_application"]
     return workflows if limit is None else workflows[:limit]
 
 
@@ -163,7 +195,7 @@ def build_orientation(store, ledger_db: Path, limit: int = 8) -> dict:
                       "model_refresh_required": model_refresh_required,
                       "model_last_graph_build": model["last_graph_build"],
                       "instruction": instruction},
-        "purpose": _purpose(store),
+        "purpose": _purpose_claim(Path(ledger_db)) or _purpose(store),
         "components": components,
         "workflows": workflows,
         "boundaries": boundaries,

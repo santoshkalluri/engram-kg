@@ -9,7 +9,7 @@ def render_orientation(data: dict) -> str:
         out.append("MODEL REFRESH REQUIRED: " + data["freshness"]["instruction"])
     purpose = data.get("purpose")
     out.append("\nPURPOSE")
-    out.append(f"  {purpose['text']} [{purpose['id']}; documentation]" if purpose else
+    out.append(f"  {purpose['text']} [{purpose['id']}; {purpose['origin']}]" if purpose else
                "  No project overview extracted; this remains unknown.")
     out.append("\nCOMPONENTS")
     if data["components"]:

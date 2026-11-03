@@ -72,3 +72,53 @@ def test_workflow_keeps_connection_confidence(built):
     assert workflow["uncertain"] is True
     detail = orientation_item(store, corpus / ".engram" / "ledger.db", workflow["id"])
     assert detail["connections"] == workflow["connections"]
+
+
+def test_active_purpose_claim_owns_purpose_slot(built):
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    claim = add_claim(db, "purpose", "project", "helps agents understand projects",
+                      ["README.md:1-6"])
+    data = build_orientation(store, db.parent / "ledger.db")
+    assert data["purpose"]["id"] == claim["id"]
+    assert data["purpose"]["origin"] == "agent_claim"
+    assert data["purpose"]["text"] == "helps agents understand projects"
+    assert "helps agents understand projects" in render_orientation(data).split("PURPOSE", 1)[1]
+
+
+def test_inactive_purpose_claim_does_not_replace_documentation(built):
+    corpus, store, _stats = built
+    db = corpus / ".engram" / "engram.db"
+    claim = add_claim(db, "purpose", "project", "outdated purpose", ["README.md:1-6"])
+    from engram.project.model import _open
+    con = _open(db)
+    con.execute("UPDATE model_claims SET status='stale' WHERE id=?", (claim["id"],))
+    con.commit()
+    con.close()
+    data = build_orientation(store, db.parent / "ledger.db")
+    assert data["purpose"]["origin"] == "documentation"
+
+
+def test_production_workflows_precede_development_workflows(built):
+    corpus, store, _stats = built
+    (corpus / "bench").mkdir()
+    (corpus / "bench" / "run.py").write_text("def main():\n    return 0\n")
+    store.close()
+    build(corpus, use_git=False)
+    from engram.store import Store
+    store = Store(corpus / ".engram" / "engram.db")
+    try:
+        for key, entry in (("pkg/auth.py::login", "cli"), ("bench/run.py::main", "script")):
+            row = store.conn.execute("SELECT id FROM nodes WHERE key=?", (key,)).fetchone()
+            store.conn.execute("UPDATE nodes SET meta=? WHERE id=?",
+                               (json.dumps({"entrypoint": entry}), row["id"]))
+        store.conn.commit()
+        data = build_orientation(store, corpus / ".engram" / "ledger.db", limit=1)
+        assert data["workflows"][0]["entrypoint"] == "pkg/auth.py::login"
+        assert data["workflows"][0]["category"] == "production"
+        assert data["omitted"]["workflows"] == 1
+        development = [w for w in build_orientation(store, corpus / ".engram" / "ledger.db")["workflows"]
+                       if w["category"] == "development"]
+        assert development[0]["entrypoint"] == "bench/run.py::main"
+    finally:
+        store.close()
