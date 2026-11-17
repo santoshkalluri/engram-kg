@@ -266,6 +266,49 @@ _TOOLS = [
                        "enum": ["open", "holds", "violated", "unclear", "gone"]}}},
     },
     {
+        "name": "engram_audit_next",
+        "description": "Audit a scope without skipping anything. The tool hands out the work "
+                       "one task at a time, with the code on screen: a section of a file "
+                       "(say what each function relies on that the code does not itself make "
+                       "sure of, what you could not tell, what goes wrong), a check (one "
+                       "caller that must keep a stated rule) or a question about other code. "
+                       "Pass `start` (a folder or file, \"\" for everything) to begin; "
+                       "afterwards call it with no arguments for the next task. There is no "
+                       "task that asks whether the code is fine.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP,
+            "start": {"type": "string", "description": "begin (or pick up) the audit of "
+                      "this folder or file; \"\" = the whole repository"},
+            "show": {"type": "string", "description": "show this section again (section id "
+                     "or a function name)"}}},
+    },
+    {
+        "name": "engram_audit_answer",
+        "description": "Answer the audit task you were shown. For a section: relies "
+                       "(\"FUNCTION: rule every caller must keep\"; each becomes one check "
+                       "per caller), invariants (Solidity, \"VARIABLE: rule\"), questions, "
+                       "defects (\"LINE: what goes wrong\"), or nothing (\"LINE: why it "
+                       "relies on nothing outside itself\"). For a question (id gap-...): "
+                       "answer (\"LINE: the answer\", or \"open\"). Checks are answered "
+                       "with engram_check_resolve.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "id": {"type": "string"},
+            "relies": {"type": "array", "items": {"type": "string"}},
+            "invariants": {"type": "array", "items": {"type": "string"}},
+            "questions": {"type": "array", "items": {"type": "string"}},
+            "defects": {"type": "array", "items": {"type": "string"}},
+            "nothing": {"type": "string"}, "answer": {"type": "string"}},
+            "required": ["id"]},
+    },
+    {
+        "name": "engram_audit_report",
+        "description": "The audit report, written by the tool from the records: functions "
+                       "examined and not examined, rules stated, checks that hold / are "
+                       "violated / are unclear, hypotheses to prove or refute, open "
+                       "questions. Give this to the user instead of a verdict of your own.",
+        "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
+    },
+    {
         "name": "engram_note",
         "description": "Record knowledge the code doesn't say (tribal lore, a "
                        "discovered constraint, a correction of a wrong answer). "
@@ -445,6 +488,34 @@ class McpServer:
                     args.get("evidence", [])))
             return checks.render_status(checks.status(db, args.get("rule"),
                                                       args.get("status")))
+        if name.startswith("engram_audit_"):
+            from .project import audit
+            db = r.store.db_path
+            if name == "engram_audit_report":
+                return audit.render_report(audit.report(db))
+            if name == "engram_audit_next":
+                if args.get("start") is not None:
+                    audit.start(db, str(args["start"]))
+                if args.get("show"):
+                    return audit.render_task(audit.show_place(db, str(args["show"])))
+                return audit.render_task(audit.next_task(db))
+            item = str(args["id"])
+            if item.startswith("gap-"):
+                reply = str(args.get("answer") or "").strip()
+                line, _, text = reply.partition(":")
+                if reply == "open" or not reply:
+                    audit.answer_question(db, item, None)
+                    return f"{item}: left open; it stays in the report"
+                if not line.strip().isdigit():
+                    raise ValueError("answer is written 'LINE: the answer' (or 'open')")
+                defect = (args.get("defects") or [None])[0]
+                got = audit.answer_question(db, item, text.strip(), int(line), defect)
+                return f"{item}: answered" + (f"; hypothesis {got['defect']} opened"
+                                              if got.get("defect") else "")
+            return audit.render_answer(audit.answer(
+                db, item, args.get("relies") or [], args.get("invariants") or [],
+                args.get("questions") or [], args.get("defects") or [],
+                args.get("nothing") or None))
         if name == "engram_note":
             from .memory import add_note
             # graph writes use their own short-lived read-write store

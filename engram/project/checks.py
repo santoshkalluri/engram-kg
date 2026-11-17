@@ -443,7 +443,11 @@ _SKIP_DIRS = {".git", ".engram", "node_modules", ".hg", ".svn", "__pycache__", "
               "venv", ".tox", ".mypy_cache", ".pytest_cache"}
 _UNMAPPED_MAX_BYTES = 64 * 1024 * 1024
 _DOC_EXTS = (".md", ".rst", ".txt", ".html", ".htm", ".adoc", ".tex", ".po", ".pot", ".1",
-             ".3", ".5", ".8")
+             ".3", ".5", ".8", ".log", ".out")
+# compiler output of contract toolchains: ABI and build-info JSON name every
+# function and call none
+_ARTIFACT_DIRS = {"foundry-out", "out", "artifacts", "cache", "broadcast", "typechain",
+                  "typechain-types", "build-info"}
 _DOC_STEMS = {"readme", "changes", "changelog", "license", "licence", "news", "authors",
               "copying", "todo", "history", "notice", "contributing"}
 _IMPORT_RES = {
@@ -478,6 +482,8 @@ def _import_lines(code: list[str], ext: str) -> set[int]:
 def _doc_like(rel: str) -> bool:
     base = rel.rsplit("/", 1)[-1].lower()
     stem, dot, ext = base.rpartition(".")
+    if ext == "json" and set(rel.lower().split("/")[:-1]) & _ARTIFACT_DIRS:
+        return True
     return ("." + ext if dot else "") in _DOC_EXTS or (stem or base) in _DOC_STEMS \
         or base in _DOC_STEMS
 
@@ -2304,7 +2310,9 @@ def resolve_check(map_db: Path, check_id: str, verdict: str, note: str,
                         raise ValueError(
                             "the cited lines were never shown to you: `engram check show "
                             f"{row['id']} --lines A-B` shows any part of the file")
-                if verdict == "holds" and row["status"] == "violated" and row["gap_id"]:
+                # also after a detour through `unclear`: a place once reported broken
+                # holds again only when its hypothesis was proven or refuted
+                if verdict == "holds" and row["gap_id"]:
                     gap_row = con.execute("SELECT status FROM model_gaps WHERE id=?",
                                           (row["gap_id"],)).fetchone()
                     if gap_row is not None and gap_row["status"] == "open":

@@ -238,6 +238,93 @@ cite it); a same-size edit that keeps the file's modification time; files over
 64 MB and binary files outside the map. Positional C table entries (`{ "get",
 do_get }`) can be filed under the wrong struct field by the map itself.
 
+## Audit: the tool hands out the work and writes the report
+
+An agent asked to audit a codebase reads the familiar places and reports that
+everything is fine. `engram audit` takes that sentence away. The tool walks
+every function of a scope and hands the work out one task at a time, with the
+code on screen. The agent only ever answers a small task. The report is written
+by engram from the records, and it never calls anything read that was only
+displayed.
+
+```bash
+engram audit start src/            # every function under src/ is a place to read
+engram audit run --agent claude    # engram drives the agent, one card per call
+engram audit report                # what was read, what is broken, what nobody looked at
+
+engram audit next                  # by hand: the next task, with its code
+engram audit answer ID ...         #          answer it
+```
+
+Three kinds of task:
+
+- **A section**: a stretch of one file (a few functions as they stand, with
+  what is above them). The agent says what each function *relies on* that the
+  code does not itself make sure of, what it could *not tell*, and what *goes
+  wrong*. An answer must state a rule, a question or a defect, or say with a
+  line inside a function body why the code relies on nothing outside itself.
+- **A check**: each "relies on" is a rule, and the [check queue](#check-queue-one-rule-one-check-per-place-that-could-break-it)
+  opens one check per call line of that function. The card shows one caller.
+  Verdict: holds, violated or unclear, with the line. A violated check opens a
+  hypothesis. "It depends on what my own caller passes" becomes a rule one
+  step up the call chain (two steps at most, and only for a real parameter).
+  Callers in the program come before callers in tests.
+- **A question** about code the card did not show is handed out with that
+  code on screen, and answered with a line or left open.
+
+**Reading has to be proven.** Text is cheap: a script can answer every card
+with a soothing sentence. So `engram audit run` does two things by default:
+
+- Every section is first sent with one safety check deleted from the code (a
+  planted fault), on a card that is otherwise consistent. Only when the agent
+  reports a defect where a careful reader would point (where the check stood,
+  or further down at the line that uses what the check guarded) is the real
+  section asked and its functions counted as *read on a card where a planted
+  fault was located*.
+  If the agent reports the same defect on the real code too, the hit counts
+  for nothing. Sections in which nothing can be deleted are counted
+  separately as *attention not testable*.
+- Every `holds` verdict that cites a check in the caller is asked again with
+  that check deleted. If the agent still says `holds`, the verdict is thrown
+  out. `holds` is never accepted for callers the map cannot list.
+
+Answers given by hand (`audit next` / `answer`) are reported as *shown and
+answered, attention NOT measured*.
+
+The report says: how many functions were read on a card where a planted
+fault was located, not testable, not measured, and not read; rules stated; checks that hold, are
+violated, are unclear or were not judged; what to prove or refute; what was
+reported broken and later closed or changed, with the reason given; code
+lines that are on no card; functions left out (tests, vendored code,
+declarations without a body). When no rule and no defect was stated it says
+*NOTHING WAS VERIFIED*. Its last line: *It does not say the code has no
+defects.*
+
+**Not covered.**
+- **The planted-fault test is weaker than it sounds.** It checks WHERE the
+  agent reports a defect, not what it says: an unrelated sentence at the right
+  line passes. And one located fault counts every function of that section,
+  though the fault sat in one of them. It stops an agent that does not look
+  at the code; it does not prove a function was understood.
+- The rules are only as good as the model that states them. A planted fault
+  is a deleted bail-out check; locating it says the card was looked at, not
+  that deep logic was understood.
+- A `holds` that cites no deletable check (a constant argument, a type) is
+  not retested; the report says how many were.
+- Cost: every check is one model call, and a probed section two. A 200-line
+  file with busy callers took about ninety calls in a live run. Use `--max`
+  (tasks) or `--minutes`; the order is most tangled code first.
+- A function longer than 4,000 lines cannot be put on a card and is reported
+  as not read. Sections follow file order, so two functions that belong
+  together in different files are read apart.
+- What the map does not find as a function (K&R definitions, functions made
+  by macros, code cut by an unbalanced `#if`) is on no card; the report
+  counts those lines but cannot hand them out.
+- A changed constant in a header does not send the functions that use it
+  back to "not read"; a changed function body does, after `engram build`.
+- A question about the section's own functions stays in the report as open;
+  only a question that names other code is handed out.
+
 ## Why not graphify?
 
 engram was built as a from-scratch answer to

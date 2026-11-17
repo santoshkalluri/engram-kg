@@ -10,6 +10,9 @@
                                    persistent agent-developed understanding
   engram check assume|invariant|next|show|resolve|list
                                    one rule -> one check per caller / writer
+  engram audit start|next|answer|report|run
+                                   the tool hands out every function and every
+                                   check as one task and writes the report
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
   engram export json|graphml|cypher|dot
@@ -271,6 +274,61 @@ def main(argv: list[str] | None = None) -> int:
     cl.add_argument("--status", choices=["open", "holds", "violated", "unclear", "gone"])
     cl.add_argument("--json", action="store_true")
 
+    p = sub.add_parser("audit", help="the tool hands out the work one task at a time "
+                                     "and writes the report itself")
+    asub = p.add_subparsers(dest="audit_cmd", required=True)
+    aa = asub.add_parser("start", help="list every function under PATH as a place to examine")
+    aa.add_argument("scope", nargs="?", default="", help="folder or file (default: everything)")
+    aa.add_argument("--all", action="store_true",
+                    help="include tests, examples and vendored code")
+    aa.add_argument("--section-lines", type=int, metavar="N",
+                    help="hand functions of one file out together up to N lines (default 350)")
+    aa.add_argument("--json", action="store_true")
+    an = asub.add_parser("next", help="the next task: a section of code to examine or a "
+                                      "check to judge")
+    an.add_argument("--run", help="audit id (default: the latest)")
+    an.add_argument("--json", action="store_true")
+    ah = asub.add_parser("show", help="one section again, with its code")
+    ah.add_argument("id", help="the section id or a function name")
+    ah.add_argument("--run", help="audit id (default: the latest)")
+    ah.add_argument("--json", action="store_true")
+    aw = asub.add_parser("answer", help="say what the functions of a section rely on, what "
+                                        "you could not tell, and what goes wrong")
+    aw.add_argument("id", help="the section id printed on the card")
+    aw.add_argument("--relies", action="append", default=[], metavar="'FUNCTION: RULE'",
+                    help="a rule every caller of that function must keep; repeatable")
+    aw.add_argument("--answer", action="append", default=[], metavar="'GAP-ID LINE: TEXT'",
+                    help="answer an open question printed on the card")
+    aw.add_argument("--invariant", action="append", default=[], metavar="'VARIABLE: RULE'",
+                    help="Solidity: a rule every writer of a state variable must keep")
+    aw.add_argument("--question", action="append", default=[], metavar="TEXT",
+                    help="something this card does not let you decide; repeatable")
+    aw.add_argument("--defect", action="append", default=[], metavar="'LINE: WHAT'",
+                    help="something wrong in this function; repeatable")
+    aw.add_argument("--nothing", metavar="'LINE: WHY'",
+                    help="it relies on nothing outside itself and nothing is wrong")
+    aw.add_argument("--run", help="audit id (default: the latest)")
+    aw.add_argument("--json", action="store_true")
+    ar = asub.add_parser("report", help="what was examined, what is broken, what nobody "
+                                        "looked at")
+    ar.add_argument("--run", help="audit id (default: the latest)")
+    ar.add_argument("--out", help="also write the report to this file")
+    ar.add_argument("--json", action="store_true")
+    au = asub.add_parser("run", help="drive an agent through the tasks, one card per call")
+    au.add_argument("--agent", required=True,
+                    help="`claude`, `codex`, or a command that reads a prompt on stdin and "
+                         "prints the reply")
+    au.add_argument("--model", help="model name passed to claude / codex")
+    au.add_argument("--max", type=int, metavar="N", help="stop after N tasks")
+    au.add_argument("--minutes", type=float, metavar="M", help="stop after M minutes")
+    au.add_argument("--no-probes", action="store_true",
+                    help="do not test attention. By default every section is first sent "
+                         "with one safety check deleted and counts as read only when the "
+                         "agent points at it; every `holds` is asked again with the check "
+                         "it cites deleted")
+    au.add_argument("--run", help="audit id (default: the latest)")
+    au.add_argument("--json", action="store_true")
+
     p = sub.add_parser("viz", help="write interactive graph.html")
     p.add_argument("--out", default=None)
 
@@ -501,6 +559,80 @@ def main(argv: list[str] | None = None) -> int:
             store.close()
             return 1
         print(json.dumps(result, sort_keys=True, default=list) if args.json else text)
+    elif args.cmd == "audit":
+        from .project import audit
+        try:
+            if args.audit_cmd == "start":
+                result = audit.start(store.db_path, args.scope, args.all, args.section_lines)
+                text = audit.render_report(result) + "\n\nnext: engram audit next"
+            elif args.audit_cmd == "next":
+                result = audit.next_task(store.db_path, args.run,
+                                         session=os.environ.get("ENGRAM_SESSION", ""))
+                text = audit.render_task(result)
+            elif args.audit_cmd == "show":
+                result = audit.show_place(store.db_path, args.id, args.run,
+                                          session=os.environ.get("ENGRAM_SESSION", ""))
+                text = audit.render_task(result)
+            elif args.audit_cmd == "answer":
+                if args.id.startswith("gap-"):
+                    if len(args.answer) != 1:
+                        raise ValueError("answer a question with --answer 'LINE: text' "
+                                         "(or --answer open)")
+                    line, _, text = args.answer[0].partition(":")
+                    if args.answer[0].strip() == "open":
+                        result = audit.answer_question(store.db_path, args.id, None,
+                                                       run_id=args.run)
+                    else:
+                        if not line.strip().isdigit():
+                            raise ValueError("--answer is written 'LINE: the answer'")
+                        result = audit.answer_question(
+                            store.db_path, args.id, text.strip(), int(line),
+                            args.defect[0] if args.defect else None, args.run)
+                    print(json.dumps(result) if args.json else
+                          f"{args.id}: " + ("answered" if result["type"] == "question_answered"
+                                            else "left open; it stays in the report")
+                          + (f"; hypothesis {result['defect']} opened"
+                             if result.get("defect") else ""))
+                    store.close()
+                    return 0
+                replies = []
+                for item in args.answer:
+                    gap_id, _, rest = item.strip().partition(" ")
+                    replies.append({"id": gap_id, "text": rest})
+                    line, _, text = rest.partition(":")
+                    if line.strip().isdigit():
+                        replies[-1] = {"id": gap_id, "line": int(line), "text": text.strip()}
+                result = audit.answer(store.db_path, args.id, args.relies, args.invariant,
+                                      args.question, args.defect, args.nothing, replies,
+                                      args.run)
+                text = audit.render_answer(result)
+            elif args.audit_cmd == "run":
+                from .project import audit_run
+                agent = audit_run.make_agent(args.agent, args.model)
+                stats = audit_run.run(store.db_path, agent, args.max, args.minutes,
+                                      not args.no_probes, args.run,
+                                      log=None if args.json else
+                                      (lambda line: print(line, flush=True)))
+                result = audit.report(store.db_path, args.run)
+                result["this_run"] = stats
+                text = (f"stopped: {stats['stopped']}   functions read: {stats['places']}   "
+                        f"checks judged: {stats['checks']}   not answered: {stats['failed']}"
+                        "\n\n" + audit.render_report(result))
+            else:
+                result = audit.report(store.db_path, args.run)
+                text = audit.render_report(result)
+                if args.out:
+                    Path(args.out).write_text(text + "\n")
+        except (ValueError, OSError, RuntimeError, sqlite3.OperationalError) as e:
+            what = (f"cannot write the audit ledger next to {store.db_path} ({e})"
+                    if isinstance(e, sqlite3.OperationalError) else str(e))
+            print(f"error: {what}", file=sys.stderr)
+            store.close()
+            return 1
+        try:
+            print(json.dumps(result, sort_keys=True, default=list) if args.json else text)
+        except BrokenPipeError:
+            pass                                  # `| head` closed the pipe: not an error
     elif args.cmd == "note":
         from .memory import add_note
         try:

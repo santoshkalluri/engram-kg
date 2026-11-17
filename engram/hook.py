@@ -762,6 +762,14 @@ def user_prompt_submit(data: dict) -> dict:
     _save(path, st)
     copy = "" if Path(db).resolve().parent.parent == Path(root).resolve() else \
         " — a map of another copy, verified identical file by file"
+    try:
+        from engram.project.audit import waiting_hint
+        audit_line = waiting_hint(Path(db)) if not copy else None
+    except Exception:
+        audit_line = None
+    if audit_line:
+        # work is waiting: say that, not the tour of the commands
+        return _emit("UserPromptSubmit", "[engram] " + audit_line)
     return _emit("UserPromptSubmit", (
         f"[engram] This repo has a code map ({_clean(root)}, built "
         f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(built))}{copy}). Before concluding who "
@@ -772,7 +780,9 @@ def user_prompt_submit(data: dict) -> dict:
         f"examined yet (most important first); ask your own questions about each part and "
         f"record them with `engram ledger add --about NAME --question .. --answer .. "
         f"--evidence FILE:LINE [--claim 'A -> B']` (or --open) — the evidence is checked "
-        f"and the record survives context compaction. Run these from inside the repo."))
+        f"and the record survives context compaction. To audit a folder without skipping "
+        f"anything: `engram audit start PATH`, then `engram audit next` hands out one task "
+        f"at a time and `engram audit report` is the result. Run these from inside the repo."))
 
 
 def main(argv: list[str] | None = None) -> int:
