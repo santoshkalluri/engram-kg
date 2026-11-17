@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .. import ledger
 from ..store import Store
-from .coverage import unmodeled
+from .coverage import is_development, unmodeled
 from .orientation import build_orientation
 
 _KIND_WEIGHT = {"assumption": 40, "conflict": 35, "runtime": 30, "ambiguity": 20, "question": 10}
@@ -25,9 +25,12 @@ def _bounded_evidence(row) -> dict:
     return result
 
 
-def _selection(gap, claims: list[dict], evidence: list[dict]) -> dict:
+def _selection(gap, claims: list[dict], evidence: list[dict], chain: dict | None = None) -> dict:
     score = _KIND_WEIGHT[gap["kind"]]
     reasons = [f"{gap['kind']} +{score}"]
+    if chain is not None:
+        score += 50
+        reasons.append("investigation chain +50")
     if any(c["status"] == "stale" for c in claims) or any(e["status"] == "stale" for e in evidence):
         score += 25
         reasons.append("stale support +25")
@@ -40,8 +43,7 @@ def _selection(gap, claims: list[dict], evidence: list[dict]) -> dict:
     if any(c["status"] == "unsupported" for c in claims):
         score += 15
         reasons.append("unsupported claim +15")
-    parts = set(gap["about"].replace("\\", "/").split("/"))
-    if not parts & {"bench", "tests", "fixture", "fixtures"}:
+    if not is_development(gap["about"]):
         score += 10
         reasons.append("production subject +10")
     return {"score": score, "reasons": reasons}
@@ -68,12 +70,25 @@ def _graph_context(store, about: str) -> tuple[list[dict], list[dict], list[str]
 def _unmodeled_next(store, freshness: dict, items: list[dict]) -> dict:
     item = items[0]
     subjects, relations, uncertainties = _graph_context(store, item["key"])
+    outside = ("Does data from outside the program (network, file, user, another process) "
+               "reach these handlers, who can send it, and what selects the handler?")
+    if item.get("handlers") and item.get("via"):
+        question = (f"{item['via']} dispatches through the table {item['key']} "
+                    f"({item['handlers']} handlers). {outside}")
+    elif item.get("handlers"):
+        question = f"{item['key']} is a dispatch table with {item['handlers']} handlers. {outside}"
+    elif item.get("via"):
+        question = (f"{item['via']} leads to {item['key']} ({item['link']} it). "
+                    f"What does {item['key']} do with what it is given, "
+                    "and what does it take on trust without checking?")
+    else:
+        question = f"What does {item['key']} do, and what invariants or dependencies matter?"
     return {
         "status": "unmodeled",
         "freshness": freshness,
         "gap": {"id": f"unmodeled-{item['id']}", "kind": "unmodeled",
                 "about": item["key"], "status": "open",
-                "question": f"What does {item['key']} do, and what invariants or dependencies matter?"},
+                "question": question},
         "selection": {"score": item["priority"], "reasons": item["reasons"]},
         "claims": [],
         "evidence": [],
@@ -133,11 +148,14 @@ def next_gap(map_db: Path) -> dict:
                     ids = sorted(evidence_ids)
                     evidence = [dict(r) for r in con.execute(
                         f"SELECT * FROM model_evidence WHERE id IN ({','.join('?' * len(ids))})", ids)]
-                selection = _selection(gap, claims, evidence)
+                from .chain import gap_chain
+                chain = gap_chain(con, gap["id"])
+                selection = _selection(gap, claims, evidence, chain)
                 candidates.append((selection["score"], gap["created_at"], gap["id"],
-                                   gap, claims, evidence, selection))
-            _score, _created, _id, gap, claims, evidence, selection = max(
-                candidates, key=lambda item: (item[0], -item[1], item[2]))
+                                   gap, claims, evidence, selection, chain))
+            _score, _created, _id, gap, claims, evidence, selection, chain = max(
+                candidates, key=lambda item: (
+                    item[0], -item[1], -item[7]["position"] if item[7] else 0, item[2]))
             subjects, relations, graph_uncertainties = _graph_context(store, gap["about"])
             uncertainties = ([f"claim {c['id']} is {c['status']}" for c in claims if c["status"] != "active"]
                              + [f"evidence {e['id']} is {e['status']}" for e in evidence if e["status"] != "current"]
@@ -146,6 +164,7 @@ def next_gap(map_db: Path) -> dict:
                 "status": "selected",
                 "freshness": freshness,
                 "gap": gap,
+                "chain": chain,
                 "selection": selection,
                 "claims": claims,
                 "evidence": [_bounded_evidence(e) for e in evidence],
@@ -172,6 +191,9 @@ def render_next(data: dict) -> str:
     gap = data["gap"]
     out = ["NEXT INVESTIGATION", f"{gap['id']} [{gap['kind']}] {gap['question']}",
            f"priority {data['selection']['score']}: " + ", ".join(data["selection"]["reasons"])]
+    if data.get("chain"):
+        chain = data["chain"]
+        out.append(f"chain {chain['id']} [{chain['role']} #{chain['position']}]: {chain['title']}")
     for claim in data["claims"]:
         out.append(f"claim {claim['id']} [{claim['status']}]: {claim['text']}")
     for evidence in data["evidence"]:

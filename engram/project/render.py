@@ -36,7 +36,19 @@ def render_orientation(data: dict) -> str:
     else:
         out.append("  No open gaps recorded.")
     out.append("\nUNMODELED AREAS")
-    if data["unmodeled"]:
+    steps = [item for item in data["unmodeled"] if item.get("step") == "frontier"]
+    if steps:
+        # room by room: only what the understood parts lead to; the rest is a count
+        total_steps = data["model"].get("next_steps", len(steps))
+        out.append(f"  NEXT STEPS (one step from what is already understood; showing "
+                   f"{len(steps)} of {total_steps})")
+        for item in steps:
+            out.append(f"  {item['key']}  (from {item['via']}; {item['link']})  "
+                       f"[priority {item['priority']}: {', '.join(item['reasons'])}]")
+        elsewhere = data["model"].get("unmodeled_callables", 0) - total_steps
+        if elsewhere > 0:
+            out.append(f"  ELSEWHERE: {elsewhere} more, not connected to anything understood yet")
+    elif data["unmodeled"]:
         for item in data["unmodeled"]:
             out.append(f"  {item['key']}  [priority {item['priority']}: {', '.join(item['reasons'])}]")
     else:

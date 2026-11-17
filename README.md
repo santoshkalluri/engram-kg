@@ -86,10 +86,39 @@ unmodeled callable components so an accurate but thin model does not look
 complete. `model next` selects an open gap first, then an unmodeled component,
 and explains priority, evidence, and next actions. It returns empty only when
 both are exhausted and refuses stale selection until refresh.
+
+Unmodeled components are ordered by where understanding has to start, not by
+caller count: a program's `main` (C, C++, Go, Rust, Java, Kotlin; the one that
+starts the most code first), then each dispatch table (one question per table:
+does outside data reach its handlers?), then functions reached only through a
+table or callback, then everything else. Own code comes before vendored code
+(`deps/`, `vendor/`, `third_party/`), which comes before tests and examples.
+Workflows start from the same entry points and follow calls through tables.
+Evidence that is only brackets or blank lines is rejected.
+
+Once anything is understood, that flat order is replaced by **next steps**:
+only the subjects one step away from what the model already holds — what an
+understood function calls, the callbacks it hands over, the table it dispatches
+through or names, and (after the table) its handlers. Each next step says which
+understood subject it comes from. Steps that lead to code of their own rank
+above helpers everybody calls; a call that could land in many places ranks
+low. `orient` shows the next steps and only a count of everything else, so the
+list stays short and reads room by room.
+
+For a cross-subsystem investigation, `model chain` preserves an ordered
+`source → object → transition → primitive → sink` hypothesis. Each step has an
+open gap until it is resolved by a current evidence-linked claim; `model
+chain-show --id CHAIN_ID` reports missing, stale, and proven steps without
+turning connectivity into an exploit claim. Open chain steps receive selection
+priority so `model next` continues the same hypothesis instead of jumping to an
+unrelated helper. `model chain-list` enumerates their derived proof state.
+
 Unsupported assumptions automatically open linked gaps. MCP exposes the same
 lifecycle through `engram_orient`, `engram_model_next`, `engram_model_claim`,
 `engram_model_gap`, `engram_model_resolve`, `engram_model_review`,
 `engram_model_supersede`, `engram_model_retire`, and `engram_model_refresh`.
+Chains use `engram_model_chain`, `engram_model_chain_show`, and
+`engram_model_chain_list`.
 
 ## Why not graphify?
 

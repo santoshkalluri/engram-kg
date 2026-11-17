@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections import deque
 from pathlib import Path
 
 from ..freshness import describe
 from ..scan import scan, sha256_file
-from .coverage import unmodeled
+from .coverage import REACH_MAX_ENTRIES, entry_reach, order_unmodeled, path_category
 from .model import show_item
 
 
@@ -79,6 +80,22 @@ def _purpose_claim(store, ledger_db: Path) -> dict | None:
         con.close()
 
 
+_BADGE_LINE_RE = re.compile(
+    r"^\s*(?:(?:\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)|!\[[^\]]*\]\([^)]*\))\s*)+$")
+
+
+def _strip_badges(text: str) -> str:
+    """Drop lines that are only badges/images: they say nothing about purpose."""
+    kept: list[str] = []
+    for line in text.splitlines(keepends=True):
+        if _BADGE_LINE_RE.match(line):
+            continue
+        if not line.strip() and kept and not kept[-1].strip():
+            continue                          # collapse the blank run left behind
+        kept.append(line)
+    return "".join(kept)
+
+
 def _markdown_excerpt(text: str, limit: int = 800) -> tuple[str, int]:
     if len(text) <= limit:
         return text, 0
@@ -116,7 +133,7 @@ def _purpose(store) -> dict | None:
     chunk = store.conn.execute(
         "SELECT text FROM chunks WHERE node_id=? ORDER BY line_start LIMIT 1",
         (row["id"],)).fetchone()
-    text, omitted_lines = _markdown_excerpt(chunk["text"] if chunk else row["name"])
+    text, omitted_lines = _markdown_excerpt(_strip_badges(chunk["text"] if chunk else row["name"]))
     return {"id": row["key"], "origin": "documentation", "title": row["name"],
             "text": text, "omitted_lines": omitted_lines, "file_path": row["path"],
             "line_start": row["line_start"], "line_end": row["line_end"]}
@@ -146,6 +163,7 @@ def _workflows(store, limit: int | None) -> list[dict]:
         "SELECT n.id, n.key, n.meta, f.path FROM nodes n LEFT JOIN files f ON f.id=n.file_id "
         "WHERE n.meta LIKE '%\"entrypoint\"%' ORDER BY n.key").fetchall()
     workflows = []
+    walk_entries = len(entries) <= REACH_MAX_ENTRIES
     for entry in entries:
         queue = deque([(entry["id"], 0)])
         visited = {entry["id"]}
@@ -156,7 +174,8 @@ def _workflows(store, limit: int | None) -> list[dict]:
                 continue
             rows = store.conn.execute(
                 "SELECT e.src, e.dst, e.relation, e.confidence, e.file_id, e.line, n.key dst_key "
-                "FROM edges e JOIN nodes n ON n.id=e.dst WHERE e.src=? AND e.relation='calls' "
+                "FROM edges e JOIN nodes n ON n.id=e.dst WHERE e.src=? "
+                "AND e.relation IN ('calls','calls_slot','may_call','decl_of') "
                 "ORDER BY n.key, e.confidence", (src,)).fetchall()
             for row in rows:
                 connections.append({"src": src, "dst": row["dst"], "dst_key": row["dst_key"],
@@ -164,24 +183,32 @@ def _workflows(store, limit: int | None) -> list[dict]:
                                     "file_id": row["file_id"], "line": row["line"]})
                 if row["dst"] not in visited:
                     visited.add(row["dst"])
-                    queue.append((row["dst"], depth + 1))
+                    # a call through a table goes caller -> slot -> prototype
+                    # -> handler; slot and prototype are bookkeeping, not steps
+                    step = 0 if row["relation"] in ("calls_slot", "decl_of") else 1
+                    queue.append((row["dst"], depth + step))
                 if len(connections) >= 24:
                     break
-        path_parts = set((entry["path"] or "").split("/"))
-        development = bool(path_parts & {"bench", "tests", "fixture", "fixtures"})
-        entry_kind = (entry["meta"] or "").lower()
-        application = any(word in entry_kind for word in ("__main__", "cli", "route", "http"))
+        category = path_category(entry["path"])
+        try:
+            entry_kind = str(json.loads(entry["meta"] or "{}").get("entrypoint", "")).lower()
+        except (json.JSONDecodeError, TypeError):
+            entry_kind = ""
+        application = any(word in entry_kind for word in ("main", "cli", "route", "http"))
         workflows.append({
             "id": "workflow-" + hashlib.sha256(entry["key"].encode()).hexdigest()[:16],
             "entrypoint": entry["key"], "connections": connections,
-            "category": "development" if development else "production",
+            "category": category,
             "_application": application,
+            "_reach": entry_reach(store, entry["id"]) if walk_entries else 0,
             "uncertain": any(c["confidence"] in ("INFERRED", "AMBIGUOUS") for c in connections),
         })
-    workflows.sort(key=lambda w: (w["category"] == "development", not w["_application"],
-                                  -len(w["connections"]), w["entrypoint"]))
+    order = {"production": 0, "vendored": 1, "development": 2}
+    workflows.sort(key=lambda w: (order[w["category"]], not w["_application"],
+                                  -w["_reach"], -len(w["connections"]), w["entrypoint"]))
     for workflow in workflows:
         del workflow["_application"]
+        del workflow["_reach"]
     return workflows if limit is None else workflows[:limit]
 
 
@@ -228,8 +255,10 @@ def build_orientation(store, ledger_db: Path, limit: int = 8,
     instruction = ("run engram build, then engram model refresh" if not source_fresh else
                    "run engram model refresh to revalidate recorded understanding"
                    if model_refresh_required else None)
-    unmodeled_items, unmodeled_total = unmodeled(store, Path(ledger_db), limit)
+    ordered, next_step_total = order_unmodeled(store, Path(ledger_db))
+    unmodeled_items, unmodeled_total = ordered[:limit], len(ordered)
     model["unmodeled_callables"] = unmodeled_total
+    model["next_steps"] = next_step_total
     return {
         "freshness": {"map": describe(store), "source_current": source_fresh,
                       "model_refresh_required": model_refresh_required,

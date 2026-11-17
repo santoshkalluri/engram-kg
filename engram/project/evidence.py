@@ -26,6 +26,10 @@ def capture_evidence(mcon, root: str | Path, ref: str) -> dict:
     if start < 1 or end < start or end > len(lines):
         raise ValueError(f"evidence lines {start}-{end} outside the file {rel} ({len(lines)} lines)")
     content = "\n".join(lines[start - 1:end])
+    if not any(ch.isalnum() for ch in content):
+        raise ValueError(
+            f"evidence {rel}:{start}-{end} has no code or text (only brackets or blank lines); "
+            "cite the lines that state the fact")
     row = mcon.execute(
         "SELECT n.key, f.kind FROM nodes n JOIN files f ON f.id=n.file_id "
         "WHERE f.path=? AND n.line_start<=? AND n.line_end>=? "

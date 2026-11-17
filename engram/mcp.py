@@ -148,6 +148,27 @@ _TOOLS = [
             "required": ["gap_id"]},
     },
     {
+        "name": "engram_model_chain",
+        "description": "Record a source-to-privileged-sink investigation chain with explicit proof gaps.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "title": {"type": "string"}, "objective": {"type": "string"},
+            "source": {"type": "string"}, "object": {"type": "string"},
+            "transition": {"type": "string"}, "primitive": {"type": "string"},
+            "sink": {"type": "string"}},
+            "required": ["title", "objective", "source", "object", "transition", "primitive", "sink"]},
+    },
+    {
+        "name": "engram_model_chain_show",
+        "description": "Show proof state and evidence for an investigation chain.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "id": {"type": "string"}}, "required": ["id"]},
+    },
+    {
+        "name": "engram_model_chain_list",
+        "description": "List investigation chains and their proof state.",
+        "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
+    },
+    {
         "name": "engram_model_next",
         "description": "Select an open gap or unmodeled component with evidence and priority reasons.",
         "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
@@ -305,6 +326,18 @@ class McpServer:
             result = resolve_gap(r.store.db_path, args["gap_id"], args.get("claim_id"),
                                  args.get("text"), args.get("evidence", []))
             return json.dumps(result, sort_keys=True)
+        if name == "engram_model_chain":
+            from .project.chain import create_chain
+            result = create_chain(
+                r.store.db_path, args["title"], args["objective"], args["source"],
+                args["object"], args["transition"], args["primitive"], args["sink"])
+            return json.dumps(result, sort_keys=True)
+        if name == "engram_model_chain_show":
+            from .project.chain import show_chain
+            return json.dumps(show_chain(r.store.db_path, args["id"]), sort_keys=True)
+        if name == "engram_model_chain_list":
+            from .project.chain import list_chains
+            return json.dumps(list_chains(r.store.db_path), sort_keys=True)
         if name == "engram_model_next":
             from .project.next import next_gap
             return json.dumps(next_gap(r.store.db_path), sort_keys=True)

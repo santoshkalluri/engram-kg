@@ -6,7 +6,7 @@
   engram path A B [--any]         call chain A -> B (or any-relation path)
   engram overview                  central nodes + communities
   engram orient [--show ID]        compact project model; expand one item
-  engram model next|claim|gap|resolve|review|supersede|retire|refresh
+  engram model next|claim|gap|chain|resolve|review|supersede|retire|refresh
                                    persistent agent-developed understanding
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
@@ -206,6 +206,17 @@ def main(argv: list[str] | None = None) -> int:
     ms.add_argument("--evidence-id", action="append", default=[],
                     help="existing current evidence ID; repeatable")
     ms.add_argument("--json", action="store_true")
+    mch = msub.add_parser("chain", help="record a source-to-privileged-sink investigation chain")
+    mch.add_argument("--title", required=True)
+    mch.add_argument("--objective", required=True)
+    for role in ("source", "object", "transition", "primitive", "sink"):
+        mch.add_argument(f"--{role}", required=True)
+    mch.add_argument("--json", action="store_true")
+    mcs = msub.add_parser("chain-show", help="show proof state for an investigation chain")
+    mcs.add_argument("--id", required=True)
+    mcs.add_argument("--json", action="store_true")
+    mcl = msub.add_parser("chain-list", help="list investigation chains")
+    mcl.add_argument("--json", action="store_true")
     mn = msub.add_parser("next", help="select the next open investigation gap")
     mn.add_argument("--json", action="store_true")
     mf = msub.add_parser("refresh", help="refresh evidence after a graph rebuild")
@@ -371,6 +382,16 @@ def main(argv: list[str] | None = None) -> int:
             elif args.model_cmd == "supersede":
                 result = supersede_claim(store.db_path, args.claim_id, args.text,
                                          args.kind, args.about, args.evidence, args.evidence_id)
+            elif args.model_cmd == "chain":
+                from .project.chain import create_chain
+                result = create_chain(store.db_path, args.title, args.objective, args.source,
+                                      args.object, args.transition, args.primitive, args.sink)
+            elif args.model_cmd == "chain-show":
+                from .project.chain import show_chain
+                result = show_chain(store.db_path, args.id)
+            elif args.model_cmd == "chain-list":
+                from .project.chain import list_chains
+                result = list_chains(store.db_path)
             elif args.model_cmd == "next":
                 from .project.next import next_gap
                 result = next_gap(store.db_path)

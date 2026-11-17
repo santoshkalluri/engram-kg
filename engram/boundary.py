@@ -29,6 +29,8 @@ _ROUTE_DEC_RE = re.compile(
     r"""^\s*@[\w.]*\.(?:route|get|post|put|delete|patch|websocket)\s*\(\s*['"]([^'"]+)['"]""")
 _DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+|^\s*(?:export\s+)?(?:async\s+)?function\s+")
 MAX_ENV_PER_FILE = 30
+# languages where a function named `main` is where the program starts
+_MAIN_LANGS = frozenset({"c", "cpp", "go", "rust", "java", "kotlin"})
 
 
 def _owner_key(spans: list[tuple[int, int, str]], line: int, default: str) -> str:
@@ -76,6 +78,12 @@ def scan_boundary(rel: str, text: str, lang: str,
         for n in nodes:
             if n.key == file_key:
                 n.meta.setdefault("entrypoint", "script (__main__ guard)")
+    if lang in _MAIN_LANGS:
+        for n in nodes:
+            if (n.name == "main" and n.kind in ("function", "method")
+                    and not (n.meta or {}).get("declaration")):
+                n.meta = dict(n.meta or {})
+                n.meta.setdefault("entrypoint", "program start (main)")
     for i, line in enumerate(lines, 1):
         m = _ROUTE_DEC_RE.match(line)
         if not m:
