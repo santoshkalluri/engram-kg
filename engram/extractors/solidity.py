@@ -18,12 +18,13 @@ from dataclasses import dataclass, field
 from ..ids import node_key
 from ..store import ChunkRec, EdgeRec, NodeRec
 from .base import Extraction, RawCall, RawImport, RawRef, make_chunks
+from . import sol_state
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 
 _IMPORT_RE = re.compile(
-    r"""import\s+(?:(?:\{[^;]*\}|\*\s+as\s+%s|%s)\s+from\s+)?['"]([^'"]+)['"]\s*;"""
-    % (_IDENT, _IDENT)
+    r"""import\s+(?:(?:\{[^;]*\}|\*\s+as\s+%s|%s)\s+from\s+)?['"]([^'"]+)['"]"""
+    r"""(?:\s+as\s+%s)?\s*;""" % (_IDENT, _IDENT, _IDENT)
 )
 _CONTRACT_RE = re.compile(
     rf"\b(contract|interface|library)\s+({_IDENT})"
@@ -31,8 +32,14 @@ _CONTRACT_RE = re.compile(
     re.MULTILINE,
 )
 _EVENT_RE = re.compile(rf"\bevent\s+({_IDENT})\s*\([^;]*\)\s*;", re.DOTALL)
-_PARAMS = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"   # balanced, 3 levels (mapping params)
-_MODIFIER_RE = re.compile(rf"\bmodifier\s+({_IDENT})\s*{_PARAMS}\s*([^{'{'};]*)[{{;]", re.DOTALL)
+_P0 = r"\([^()]*\)"
+for _ in range(5):                                # balanced to 6 levels: nested mapping params
+    _P0 = r"\((?:[^()]|" + _P0 + r")*\)"
+_PARAMS = _P0
+# `modifier lock { ... }`: the parameter list is optional
+_MODIFIER_RE = re.compile(rf"\bmodifier\s+({_IDENT})\s*(?:{_PARAMS})?\s*([^{'{'};]*)[{{;]", re.DOTALL)
+# pre-0.6 fallback: `function () external payable { ... }` (a body, no name)
+_OLD_FALLBACK_RE = re.compile(rf"\bfunction\s*{_PARAMS}\s*([^{'{'};]*)\{{", re.DOTALL)
 _FUNCTION_RE = re.compile(rf"\bfunction\s+({_IDENT})\s*{_PARAMS}\s*([^{'{'};]*)[{{;]", re.DOTALL)
 _CONSTRUCTOR_RE = re.compile(rf"\bconstructor\s*{_PARAMS}\s*([^{'{'};]*)[{{;]", re.DOTALL)
 _FALLBACK_RE = re.compile(rf"\bfallback\s*{_PARAMS}\s*([^{'{'};]*)[{{;]", re.DOTALL)
@@ -477,46 +484,6 @@ def _signature(lines: list[str], line: int, fallback: str) -> str:
     return fallback
 
 
-def _body_line_ranges(masked: str, start: int, end: int) -> list[tuple[int, int]]:
-    """Top-level statement spans inside a contract body."""
-    out: list[tuple[int, int]] = []
-    depth = 0
-    lo = start
-    i = start
-    while i < end:
-        ch = masked[i]
-        if ch == "{":
-            depth += 1
-            if depth == 1:
-                lo = _brace_end(masked, i) + 1
-                i = lo
-                continue
-        elif ch == "}":
-            depth = max(0, depth - 1)
-        elif ch == ";" and depth == 0:
-            out.append((lo, i + 1))
-            lo = i + 1
-        i += 1
-    return out
-
-
-def _state_decl(stmt: str) -> tuple[str, str] | None:
-    stripped = stmt.strip()
-    if not stripped or "(" in stripped:
-        return None
-    first = re.match(_IDENT, stripped)
-    if not first or first.group(0) in _STATE_SKIP:
-        return None
-    m = re.search(rf"\b({_IDENT})\s*(?:=[^;]*)?;\s*$", stripped, re.DOTALL)
-    if not m:
-        return None
-    name = m.group(1)
-    if name in _STATE_SKIP:
-        return None
-    typ = stripped[:m.start(1)].strip()
-    return typ, name
-
-
 def _add_guard_nodes(ex: Extraction, contract: _Span, modifiers: list[str],
                      declared: set[str], rel: str, line: int) -> None:
     for mod in modifiers:
@@ -530,6 +497,63 @@ def _add_guard_nodes(ex: Extraction, contract: _Span, modifiers: list[str],
             contract.key, key, "contains", "EXTRACTED", 0.7, 0.7, rel, line))
 
 
+def _header_end(masked: str, pos: int, limit: int) -> int:
+    """From just after a parameter list: the `{` that opens the body or the
+    `;` of a bodiless declaration, whichever comes first outside parentheses
+    (`chk(Cfg({fee: 1}))` in the header has braces of its own). -1 if none."""
+    depth = 0
+    for k in range(pos, limit):
+        ch = masked[k]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and ch in "{;":
+            return k
+    return -1
+
+
+def _nesting(body: str) -> bytearray:
+    """For each position of a contract body: is it inside any (...) or {...}?"""
+    out = bytearray(len(body) + 1)
+    depth = 0
+    for i, ch in enumerate(body):
+        if ch in "({":
+            out[i] = 1 if depth else 0
+            depth += 1
+        elif ch in ")}":
+            depth = max(0, depth - 1)
+            out[i] = 1 if depth else 0
+        else:
+            out[i] = 1 if depth else 0
+    return out
+
+
+def _state_access(ex: Extraction, rel: str, starts: list[int], masked: str,
+                  open_pos: int, close_pos: int, contract: _Span, key: str,
+                  sig: str, state_vars: dict[str, str]) -> list[str] | None:
+    """Record what one function / modifier body does to state: `reads` edges
+    for this contract's own variables, and one `sol_state` reference per
+    written name. Writes go through the linker because the variable may be
+    declared in a base contract in another file."""
+    acc = sol_state.access(sig, masked[open_pos:close_pos + 1])
+    for name, w in sorted(acc["writes"].items()):
+        for via, pos in w.get("vias") or [(w["via"], w["pos"])]:
+            ex.raw_refs.append(RawRef(
+                "sol_state", key, name, field=via, recv=contract.key, value=w["how"],
+                file=rel, line=_line_for(starts, open_pos + pos)))
+    for cname, name, pos in acc["qualified"]:      # `Base.total = x`
+        ex.raw_refs.append(RawRef(
+            "sol_state", key, name, prev=cname, recv=contract.key, value="direct",
+            file=rel, line=_line_for(starts, open_pos + pos)))
+    for name, pos in sorted(acc["reads"].items()):
+        w = acc["writes"].get(name)
+        if name in state_vars and not (w and w["how"] == "direct"):
+            ex.edges.append(EdgeRec(key, state_vars[name], "reads", "EXTRACTED",
+                                    0.8, 0.8, rel, _line_for(starts, open_pos + pos)))
+    return acc["returns_storage"]
+
+
 def _function_like(ex: Extraction, rel: str, lines: list[str], masked: str,
                    text: str, starts: list[int], contract: _Span,
                    regex: re.Pattern, kind: str, name_override: str | None,
@@ -538,10 +562,16 @@ def _function_like(ex: Extraction, rel: str, lines: list[str], masked: str,
                    skip: list[tuple[int, int]] | None = None) -> None:
     body_mask = masked[contract.start:contract.end]
     taken = taken if taken is not None else set()
+    nested = _nesting(body_mask)
     for m in regex.finditer(body_mask):
         abs_start = contract.start + m.start()
         if skip and any(lo <= abs_start < hi for lo, hi in skip):
             continue                          # inside a contract (free-function pass)
+        if not skip and nested[m.start()]:
+            # not a declaration of this contract: a function TYPE in a parameter
+            # list (`function(uint) view returns (uint) op`), or a Yul function
+            # inside an assembly block
+            continue
         name = name_override or m.group(1)
         attr_group = 1 if name_override else 2
         attr_text = m.group(attr_group) or ""
@@ -550,6 +580,13 @@ def _function_like(ex: Extraction, rel: str, lines: list[str], masked: str,
         bodiless = m.group(0).rstrip().endswith(";")
         open_pos = -1 if bodiless else masked.find("{", contract.start + m.end() - 1,
                                                      contract.end)
+        if attr_text.count("(") != attr_text.count(")"):
+            # the regex stopped at a brace inside the header: `mod(Cfg({a: 1})) {`
+            attr_lo = contract.start + m.start(attr_group)
+            end = _header_end(masked, attr_lo, contract.end)
+            attr_text = masked[attr_lo:end if end >= 0 else contract.end]
+            bodiless = end < 0 or masked[end] == ";"
+            open_pos = -1 if bodiless else end
         if open_pos == -1:
             end_line = start_line
             body = ""
@@ -571,6 +608,8 @@ def _function_like(ex: Extraction, rel: str, lines: list[str], masked: str,
         ptypes = _param_types(params)
         if ptypes:
             meta["param_types"] = ptypes
+        if re.search(r"\bstorage\b", params):
+            meta["storage_params"] = True         # it can write what it is handed
         rm = _RETURNS_RE.search(attr_text)
         if rm and kind == "function":
             meta["returns"] = rm.group(1)
@@ -593,6 +632,8 @@ def _function_like(ex: Extraction, rel: str, lines: list[str], masked: str,
         ex.chunks.extend(make_chunks(key, rel, lines, start_line, end_line))
 
         for guard in guards:
+            if guard in state_vars or guard in events:
+                continue                      # a word of the header, not a modifier
             if guard not in modifiers:
                 # placeholder for a modifier this file does not declare; the
                 # linker resolves the invocation through the inheritance chain
@@ -610,13 +651,12 @@ def _function_like(ex: Extraction, rel: str, lines: list[str], masked: str,
                 ex.edges.append(EdgeRec(key, events[ev], "emits", "EXTRACTED",
                                         1.0, 1.0, rel, start_line))
 
-        for var, vkey in state_vars.items():
-            if re.search(rf"\b{re.escape(var)}\s*(?:[+*/-]?=|\+\+|--)", body):
-                ex.edges.append(EdgeRec(key, vkey, "writes", "EXTRACTED",
-                                        1.0, 1.0, rel, start_line))
-            elif re.search(rf"\b{re.escape(var)}\b", body):
-                ex.edges.append(EdgeRec(key, vkey, "reads", "EXTRACTED",
-                                        0.8, 0.8, rel, start_line))
+        if open_pos != -1 and contract.name:
+            returns_storage = _state_access(
+                ex, rel, starts, masked, open_pos, close_pos, contract, key,
+                "(" + params + ") " + attr_text, state_vars)
+            if returns_storage is not None:
+                meta["returns_storage"] = returns_storage
 
         for label, pat in _CAUTION_PATTERNS:
             for cm in pat.finditer(body):
@@ -717,17 +757,25 @@ def extract(rel: str, text: str) -> Extraction:
             ex.edges.append(EdgeRec(c.key, key, "contains", "EXTRACTED",
                                     1.0, 1.0, rel, line))
 
-        for lo, hi in _body_line_ranges(masked, c.start, c.end):
-            decl = _state_decl(text[lo:hi])
-            if not decl:
-                continue
-            typ, name = decl
-            line = _line_for(starts, lo)
+        for decl in sol_state.declarations(body):
+            name = decl["name"]
+            line = _line_for(starts, c.start + decl["start"])
+            end_line = _line_for(starts, c.start + decl["end"])
             key = node_key(rel, f"{c.name}.{name}")
+            if name in state_vars:
+                continue
             state_vars[name] = key
-            ex.nodes.append(NodeRec(key, name, "state_var", rel, line, line,
-                                    _signature(lines, line, name), None,
-                                    {"contract": c.name, "type": typ}))
+            vmeta = {"contract": c.name, "type": decl["type"],
+                     "decl_type": decl["decl_type"]}
+            for flag in ("constant", "immutable"):
+                if decl[flag]:
+                    vmeta[flag] = True
+            if decl["visibility"]:
+                vmeta["visibility"] = decl["visibility"]
+            ex.nodes.append(NodeRec(
+                key, name, "state_var", rel, line, end_line,
+                _signature(lines, _line_for(starts, c.start + decl["name_pos"]), name),
+                None, vmeta))
             ex.edges.append(EdgeRec(c.key, key, "contains", "EXTRACTED",
                                     1.0, 1.0, rel, line))
 
@@ -751,6 +799,9 @@ def extract(rel: str, text: str) -> Extraction:
                            for vm in rx.finditer(params_m)}
                 # `modifier onlyOwner() { _checkOwner(); _; }`: what it calls
                 _calls(ex, rel, starts, masked, open_m, close_m, c, key, name, events, m_types)
+                # `modifier nonReentrant() { _status = 2; _; _status = 1; }`
+                _state_access(ex, rel, starts, masked, open_m, close_m, c, key,
+                              params_m, state_vars)
             else:
                 ex.chunks.extend(make_chunks(key, rel, lines, line, line))
 
@@ -763,6 +814,8 @@ def extract(rel: str, text: str) -> Extraction:
                        "fallback", "fallback", events, state_vars, modifiers, taken)
         _function_like(ex, rel, lines, masked, text, starts, c, _RECEIVE_RE,
                        "receive", "receive", events, state_vars, modifiers, taken)
+        _function_like(ex, rel, lines, masked, text, starts, c, _OLD_FALLBACK_RE,
+                       "fallback", "fallback", events, state_vars, modifiers, taken)
 
     # free (file-level) functions: `function toBalanceDelta(...) pure returns (...)`
     spans = [(c.start - 1, c.end + 1) for c in contracts]
@@ -779,6 +832,16 @@ def extract(rel: str, text: str) -> Extraction:
             ex.raw_refs.append(RawRef("using_global", file_key, lib,
                                       stype=gm.group(2).strip(), file=rel,
                                       line=_line_for(starts, gm.start())))
+
+    # enums and `type X is uint256` are value types: a state variable of such
+    # a type cannot be written through a reference handed to other code
+    for vm in re.finditer(rf"\b(?:enum\s+({_IDENT})\s*\{{|type\s+({_IDENT})\s+is\b)", masked):
+        ex.raw_refs.append(RawRef("sol_valtype", file_key, vm.group(1) or vm.group(2),
+                                  file=rel, line=_line_for(starts, vm.start())))
+    # a struct IS a reference type, whatever else carries the same name
+    for vm in re.finditer(rf"\bstruct\s+({_IDENT})\s*\{{", masked):
+        ex.raw_refs.append(RawRef("sol_struct", file_key, vm.group(1),
+                                  file=rel, line=_line_for(starts, vm.start())))
 
     return ex
 

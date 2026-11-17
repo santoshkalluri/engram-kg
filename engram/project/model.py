@@ -274,6 +274,19 @@ def _reopen_claim_gaps(con, claim_id: str, now: float) -> None:
                {"previous_status": "resolved", "claim_id": claim_id}, now)
 
 
+def _refuse_checked(con, claim_id: str, verb: str) -> None:
+    """A rule declared with `engram check assume / invariant` is true only
+    while every one of its checks holds: no citation can stand in for them."""
+    table = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='model_check_sets'").fetchone()
+    if table and con.execute("SELECT 1 FROM model_check_sets WHERE claim_id=?",
+                             (claim_id,)).fetchone():
+        raise ValueError(
+            f"cannot {verb} {claim_id}: it is validated by its checks (engram check list "
+            f"--rule {claim_id}), not by a citation. To change the rule, retire it and "
+            "declare the new one with `engram check assume` / `engram check invariant`")
+
+
 def review_claim(map_db: Path, claim_id: str,
                  evidence: list[str] | tuple[str, ...] = (),
                  evidence_ids: list[str] | tuple[str, ...] = ()) -> dict:
@@ -288,6 +301,7 @@ def review_claim(map_db: Path, claim_id: str,
         claim = _claim_row(con, claim_id)
         if claim is None:
             raise ValueError(f"unknown claim {claim_id}")
+        _refuse_checked(con, claim_id, "review")
         if claim["status"] != "stale":
             raise ValueError(f"review requires a stale claim; current status is {claim['status']}")
         con.execute("UPDATE model_claim_evidence SET dependency='superseded' WHERE claim_id=?",
@@ -351,6 +365,7 @@ def supersede_claim(map_db: Path, claim_id: str, text: str,
             raise ValueError(f"unknown claim {claim_id}")
         if old["status"] == "retired":
             raise ValueError("cannot supersede a retired claim")
+        _refuse_checked(con, claim_id, "supersede")
         new_kind = kind or old["kind"]
         new_about = about or old["about"]
         if new_kind not in CLAIM_KINDS:

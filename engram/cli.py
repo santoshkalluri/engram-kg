@@ -8,6 +8,8 @@
   engram orient [--show ID]        compact project model; expand one item
   engram model next|claim|gap|chain|resolve|review|supersede|retire|refresh
                                    persistent agent-developed understanding
+  engram check assume|invariant|next|show|resolve|list
+                                   one rule -> one check per caller / writer
   engram report                    write REPORT.md
   engram viz                       write graph.html (self-contained)
   engram export json|graphml|cypher|dot
@@ -23,6 +25,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -225,6 +229,48 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("report", help="write REPORT.md")
     p.add_argument("--out", default=None)
 
+    p = sub.add_parser("check", help="one rule -> one check per caller / writer that "
+                                     "could break it; work the queue")
+    csub = p.add_subparsers(dest="check_cmd", required=True)
+    ca = csub.add_parser("assume", help="a rule every caller of a function must keep: "
+                                        "opens one check per call site")
+    ca.add_argument("--about", required=True, help="the function (name or full key)")
+    ca.add_argument("--text", required=True, help="the rule, as a sentence")
+    ca.add_argument("--text-limit", type=int, metavar="N",
+                    help="open up to N checks for lines that spell the name with no link "
+                         "in the map (default 200; more than that become one check that "
+                         "can never hold)")
+    ca.add_argument("--json", action="store_true")
+    ci = csub.add_parser("invariant", help="a rule about Solidity state variables: "
+                                           "opens one check per function that writes any")
+    ci.add_argument("--about", required=True, action="append",
+                    help="a state variable the rule is about (name or full key); repeat "
+                         "for every variable in the rule")
+    ci.add_argument("--text", required=True, help="the rule, as a sentence")
+    ci.add_argument("--json", action="store_true")
+    cn = csub.add_parser("next", help="the most important check still waiting, with source")
+    cn.add_argument("--rule", help="only checks of this rule (claim id)")
+    cn.add_argument("--scope", help="only places under this path")
+    cn.add_argument("--json", action="store_true")
+    cs = csub.add_parser("show", help="show one check with its source")
+    cs.add_argument("id")
+    cs.add_argument("--lines", metavar="A-B",
+                    help="show these lines of the checked function (long functions are "
+                         "shown as windows around the call line by default)")
+    cs.add_argument("--json", action="store_true")
+    cr = csub.add_parser("resolve", help="give a verdict on one check")
+    cr.add_argument("id")
+    cr.add_argument("--verdict", required=True, choices=["holds", "violated", "unclear"])
+    cr.add_argument("--note", required=True, help="why, in a sentence")
+    cr.add_argument("--evidence", action="append", default=[],
+                    help="FILE:LINE or FILE:A-B; repeatable (holds / violated need one "
+                         "inside the checked function)")
+    cr.add_argument("--json", action="store_true")
+    cl = csub.add_parser("list", help="every rule with its checks")
+    cl.add_argument("--rule", help="only this rule (claim id)")
+    cl.add_argument("--status", choices=["open", "holds", "violated", "unclear", "gone"])
+    cl.add_argument("--json", action="store_true")
+
     p = sub.add_parser("viz", help="write interactive graph.html")
     p.add_argument("--out", default=None)
 
@@ -368,6 +414,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.model_cmd == "claim":
                 result = add_claim(store.db_path, args.kind, args.about, args.text,
                                    args.evidence, args.evidence_id)
+                if args.kind in ("assumption", "invariant"):
+                    print("note: this records the claim as you cite it. It does NOT open a "
+                          "check per call site / writer. For a rule callers or writers must "
+                          f"keep, use `engram check {'assume' if args.kind == 'assumption' else 'invariant'}"
+                          " --about ... --text ...`.", file=sys.stderr)
             elif args.model_cmd == "gap":
                 result = add_gap(store.db_path, args.kind, args.about, args.question,
                                  args.claim, args.evidence)
@@ -404,9 +455,52 @@ def main(argv: list[str] | None = None) -> int:
         if args.model_cmd == "next" and not args.json:
             from .project.next import render_next
             print(render_next(result))
+            from .project.checks import open_count
+            waiting = open_count(store.db_path)
+            if waiting:
+                print(f"\nCHECKS WAITING: {waiting} (engram check next)")
         else:
             print(json.dumps(result, sort_keys=True) if args.json else
                   json.dumps(result, indent=2, sort_keys=True))
+    elif args.cmd == "check":
+        from .project import checks
+        try:
+            if args.check_cmd in ("assume", "invariant"):
+                result = checks.declare(
+                    store.db_path, "callers" if args.check_cmd == "assume" else "writers",
+                    args.about, args.text, getattr(args, "text_limit", None))
+                text = checks.render_rule(result)
+            elif args.check_cmd == "next":
+                result = checks.next_check(store.db_path, args.rule, args.scope,
+                                           session=os.environ.get("ENGRAM_SESSION", ""))
+                text = checks.render_card(result)
+            elif args.check_cmd == "show":
+                span = None
+                if args.lines:
+                    try:
+                        lo, _, hi = args.lines.partition("-")
+                        span = (int(lo), int(hi or lo))
+                    except ValueError:
+                        raise ValueError("--lines takes A-B, two line numbers") from None
+                result = checks.show_check(store.db_path, args.id,
+                                           session=os.environ.get("ENGRAM_SESSION", ""),
+                                           lines=span)
+                text = checks.render_card(result)
+            elif args.check_cmd == "resolve":
+                result = checks.resolve_check(store.db_path, args.id, args.verdict,
+                                              args.note, args.evidence)
+                text = checks.render_verdict(result)
+            else:
+                result = checks.status(store.db_path, args.rule, args.status)
+                text = checks.render_status(result)
+        except (ValueError, OSError, sqlite3.OperationalError) as e:
+            what = (f"cannot write the check ledger next to {store.db_path} ({e}); checks "
+                    "need a writable .engram folder"
+                    if isinstance(e, sqlite3.OperationalError) else str(e))
+            print(f"error: {what}", file=sys.stderr)
+            store.close()
+            return 1
+        print(json.dumps(result, sort_keys=True, default=list) if args.json else text)
     elif args.cmd == "note":
         from .memory import add_note
         try:

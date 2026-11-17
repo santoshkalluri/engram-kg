@@ -78,9 +78,10 @@ def test_solidity_extractor_models_contract_surface():
     assert ("contracts/Vault.sol::Vault.deposit",
             "contracts/Vault.sol::Vault.Deposit") in emits
 
-    writes = {(e.src, e.dst) for e in ex.edges if e.relation == "writes"}
-    assert ("contracts/Vault.sol::Vault.deposit",
-            "contracts/Vault.sol::Vault.totalAssets") in writes
+    # a write is a reference the linker resolves: the variable may be declared
+    # in a base contract in another file (tests/test_sol_state.py)
+    writes = {(r.src_key, r.name, r.value) for r in ex.raw_refs if r.kind == "sol_state"}
+    assert ("contracts/Vault.sol::Vault.deposit", "totalAssets", "direct") in writes
 
     assert any(c.name == "Ownable" and c.cls == "__inherits__"
                for c in ex.raw_calls)

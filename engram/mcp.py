@@ -7,6 +7,7 @@ Exposes the graph to any MCP-capable agent:
   engram_overview()              -> central nodes + communities
   engram_orient(show)            -> compact or expanded persistent project model
   engram_model_*                 -> agent-authored claims, gaps, and refresh
+  engram_check_*                 -> one rule -> one check per caller / writer
 
 Only maps built on this machine are used (registry.trusted): a
 `.engram/engram.db` that came with the code gets a one-line refusal.
@@ -205,6 +206,66 @@ _TOOLS = [
         "inputSchema": {"type": "object", "properties": {"path": _PATH_PROP}},
     },
     {
+        "name": "engram_check_assume",
+        "description": "State a rule every caller of a function must keep (\"len never "
+                       "exceeds the buffer\"). Opens one check per place that could break "
+                       "it: every call site (each line of each function that calls it), "
+                       "calls through an ops table / interface, lines that hand it out as "
+                       "a callback, and outside callers when it is an entry point. Work "
+                       "them with engram_check_next.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP,
+            "about": {"type": "string", "description": "the function (name or full key)"},
+            "text": {"type": "string", "description": "the rule, as a sentence"}},
+            "required": ["about", "text"]},
+    },
+    {
+        "name": "engram_check_invariant",
+        "description": "State a rule about Solidity state variables (\"totalShares equals "
+                       "the sum of balances\": name both). Opens one check per function "
+                       "that writes any of them, including writes through storage pointers "
+                       "and library calls, plus code that can write any slot.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP,
+            "about": {"type": "array", "items": {"type": "string"},
+                      "description": "every state variable in the rule"},
+            "text": {"type": "string", "description": "the rule, as a sentence"}},
+            "required": ["about", "text"]},
+    },
+    {
+        "name": "engram_check_next",
+        "description": "The most important check still waiting for a verdict, with the "
+                       "source of the place to judge. Pass check_id to see a specific one.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "check_id": {"type": "string"},
+            "lines": {"type": "string", "description": "with check_id: `A-B`, show these "
+                      "lines of a long checked function"},
+            "rule": {"type": "string", "description": "only checks of this rule (claim id)"},
+            "scope": {"type": "string", "description": "only places under this path"}}},
+    },
+    {
+        "name": "engram_check_resolve",
+        "description": "Give a verdict on a check you have been shown: holds, violated or "
+                       "unclear. holds / violated need a note and evidence FILE:LINE with at "
+                       "least one line inside the checked function. violated opens a "
+                       "hypothesis to prove or refute. unclear keeps it on the list.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "check_id": {"type": "string"},
+            "verdict": {"type": "string", "enum": ["holds", "violated", "unclear"]},
+            "note": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}}},
+            "required": ["check_id", "verdict", "note"]},
+    },
+    {
+        "name": "engram_check_list",
+        "description": "Every checked rule with its checks and whether it is validated "
+                       "(a rule is validated only while every one of its checks holds).",
+        "inputSchema": {"type": "object", "properties": {
+            "path": _PATH_PROP, "rule": {"type": "string"},
+            "status": {"type": "string",
+                       "enum": ["open", "holds", "violated", "unclear", "gone"]}}},
+    },
+    {
         "name": "engram_note",
         "description": "Record knowledge the code doesn't say (tribal lore, a "
                        "discovered constraint, a correction of a wrong answer). "
@@ -359,6 +420,31 @@ class McpServer:
         if name == "engram_model_refresh":
             from .project.refresh import refresh_model
             return json.dumps(refresh_model(r.store.db_path), sort_keys=True)
+        if name.startswith("engram_check_"):
+            from .project import checks
+            db = r.store.db_path
+            if name == "engram_check_assume":
+                return checks.render_rule(checks.declare(db, "callers", args["about"],
+                                                         args["text"]))
+            if name == "engram_check_invariant":
+                return checks.render_rule(checks.declare(db, "writers", args["about"],
+                                                         args["text"]))
+            if name == "engram_check_next":
+                if args.get("check_id"):
+                    span = None
+                    if args.get("lines"):
+                        lo, _, hi = str(args["lines"]).partition("-")
+                        span = (int(lo), int(hi or lo))
+                    return checks.render_card(checks.show_check(db, args["check_id"],
+                                                                lines=span))
+                return checks.render_card(checks.next_check(db, args.get("rule"),
+                                                            args.get("scope")))
+            if name == "engram_check_resolve":
+                return checks.render_verdict(checks.resolve_check(
+                    db, args["check_id"], args["verdict"], args["note"],
+                    args.get("evidence", [])))
+            return checks.render_status(checks.status(db, args.get("rule"),
+                                                      args.get("status")))
         if name == "engram_note":
             from .memory import add_note
             # graph writes use their own short-lived read-write store

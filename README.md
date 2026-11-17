@@ -120,6 +120,124 @@ lifecycle through `engram_orient`, `engram_model_next`, `engram_model_claim`,
 Chains use `engram_model_chain`, `engram_model_chain_show`, and
 `engram_model_chain_list`.
 
+## Check queue: one rule, one check per place that could break it
+
+An agent that states a rule tests it on two or three places and moves on. The
+place that breaks the rule is the one it did not open. Here the map does the
+listing:
+
+```bash
+# a rule every caller must keep -> one check per call site
+engram check assume --about buf_copy --text "len is never larger than dst"
+# a rule about Solidity state -> one check per function that writes any of them
+engram check invariant --about totalShares --about balances \
+  --text "totalShares equals the sum of all balances"
+
+engram check next                  # the most important open check, with its source
+engram check resolve CHECK_ID --verdict holds|violated|unclear \
+  --note "why" --evidence drv/b.c:7
+engram check list [--rule CLAIM_ID] [--status open]
+```
+
+`assume` opens one check per call site: every line, in every function, that
+uses the subject (a function that calls it five times is five questions). It
+follows prototypes, macros that expand to it at any depth (also a same-named
+macro stub and `#define alias subject`), calls through an ops table or
+interface slot, and lines that store the function in a table or hand it out as
+a callback (the table line is listed even when the code that calls through the
+slot is: the map can file an entry under the wrong field). A constructor's call
+sites are the lines that spell its class (`new Token(x)`, `Token{salt: s}(x)`,
+`is Token(5)`, `Vault(...)`), also where the class is handed on as a value
+(`defaultdict(Vault)`, `K = Vault`, `type(Token).creationCode`) or re-exported
+under another name by a package. Then it searches the text: every other line of
+mapped code that spells the name, also under an import alias (`import {f as
+g}`), and has no link in the map gets its own check (a pointer kept in a
+variable, a call inside a function the parser could not see, a method reached
+through an untyped receiver, a recursive call, a call the map tied to an
+overload). A line is left out only when it cannot be the subject: a comment, a
+string, an import, the prototype; in C a struct field or a declared variable of
+that name, a file that always has its own static function of that name (not one
+that exists only under `#if`), another file when the subject is static; in
+Solidity a bare name in a contract that does not inherit the subject's
+contract, and `x.f()` when the subject is a modifier or an internal function; a
+file in another language. Every line ruled out this way is counted and shown
+with its reason in `check list`, never dropped silently. More than 200 such lines become one check that can never
+hold (`--text-limit N` opens more). Every file of the tree that is not mapped
+source code (`entry.S`, `gen.inc`, an ignored or generated path, an oversized
+file, configuration) is searched as plain text and gets a check per file that
+spells the name; documents share one. An entry point gets an "any outside
+caller" check; a Solidity function bound to an operator and a Python protocol
+method (`__getitem__`, `__call__`, ...) get a check saying their implicit uses
+are not listed; a function nothing calls or names gets a "find what runs it"
+check instead of a silent pass, and it says so when lines were ruled out.
+
+`invariant` lists every writer of the named state variables: direct writes
+(`v[k] += x`, `v.f = x`, `delete v`, `v.push`, tuple assignment, `sstore`,
+`bytes(v)[0] = x`), writes through a storage pointer or a reference a function
+returns (`_pos(k).debt = x`, `positions.get(a).update(2)`), library calls and
+by-reference passes on the variable, `Base.v = x`, writes in modifiers (with or
+without a parameter list) and in the old unnamed fallback, and writes to a base
+contract's variable from another file (when two contracts carry the base's name
+and the imports do not decide, each is linked, marked as a guess). Code that
+does `delegatecall` / `sstore`, or reaches such code within eight calls, is
+listed for every contract that shares the storage: the declaring contract,
+everything derived from it, and everything those inherit. One last check asks
+for what no map can list (proxies, upgrades, contracts outside the map). `view`
+and `pure` code is never a writer.
+
+A verdict needs the check's own line to have been shown (the default view; a
+long function is shown as windows, `engram check show ID --lines A-B` shows
+more), a note that is a sentence, and for `holds` / `violated` a citation that
+lies inside the shown function, is code and not a comment, and is on lines that
+were shown. A check with no call site of its own shows the subject and takes
+its evidence there; a check on a file outside the map shows its uses and takes
+evidence on lines of that file that were shown. `engram ledger seen` does not
+count as shown.
+`violated` opens a `conflict` gap, so `model next` brings the hypothesis up,
+and cannot be changed to `holds` while that hypothesis is open. `unclear` stays
+on the list, after the open ones.
+
+A verdict is about more than the checked lines, and it dies with any of them:
+the function (with its decorators; in Python with its indentation); the
+functions, macros (whole, and what a macro calls), constants and state
+variables its code calls or names, one step away, including the definition
+behind a prototype, every implementation behind a slot or interface it calls
+through, callees and Python attributes the map could not link when at most six
+functions carry that name, and the code that sets an immutable; the type, enum
+and layout definitions that share a name with any of that, in its file and in
+the files it includes or imports, three levels deep (an unrelated struct in an
+umbrella header is not part of the verdict); the subject of the rule; the bytes of a file outside the
+map; and every line the verdict cited (lines that only moved are found again by
+their text). The same change un-shows an open check. Comments, blank lines,
+indentation and pure moves change nothing. New call sites / writers get a check
+after a rebuild; a vanished one is marked gone, but a check whose file merely
+dropped out of the map stays open. If any source file was edited, added or
+removed since the last build, the list may miss a caller: nothing is recomputed
+or shown as validated, and declaring rules and giving verdicts are blocked
+until `engram build`. Notes and docs do not count; a changed or new file
+outside the map is picked up without a build.
+
+The rule's claim is `active` only while every one of its checks holds;
+`model review` / `model supersede` refuse such a claim, and `model claim
+--kind assumption` says that it opens no checks. Nothing here knows whether a
+verdict is true: the guarantee is that every listed place was put in front of
+the agent and every verdict points at code of that place that it was shown.
+MCP: `engram_check_assume`, `engram_check_invariant`, `engram_check_next`,
+`engram_check_resolve`, `engram_check_list`.
+
+Not covered, and said so nowhere else: writers of C globals and of variables
+in other languages (`invariant` is Solidity only); fields of namespaced storage
+structs (ERC-7201); the code that calls THROUGH a stored function pointer or a
+table entry (the line that stores it is listed, with that question); names
+built by token pasting or strings (`CALL(buf, put)`, `getattr(m, "put")`,
+`abi.encodeWithSignature("f(...)")`); a subclass constructed under a name the
+map could not tie to its base; what a verdict rests on two or more steps away
+(a helper of a helper), unless the verdict cites it; a C global or constant
+defined in another .c file (`const size_t k_limit = 16;` is not in the map:
+cite it); a same-size edit that keeps the file's modification time; files over
+64 MB and binary files outside the map. Positional C table entries (`{ "get",
+do_get }`) can be filed under the wrong struct field by the map itself.
+
 ## Why not graphify?
 
 engram was built as a from-scratch answer to

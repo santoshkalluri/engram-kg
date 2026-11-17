@@ -92,10 +92,16 @@ def _file_hash(path: str) -> str | None:
 
 def _lines(path: str) -> list[str] | None:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            return fh.read().splitlines()
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+            text = fh.read()
     except OSError:
         return None
+    # a line ends at "\n" and nowhere else: the map counts lines that way, and
+    # str.splitlines() would also break at form feeds (GNU sources have them)
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 def rel_in_root(path: str, root: str, cwd: str | None = None) -> str | None:

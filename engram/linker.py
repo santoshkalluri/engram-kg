@@ -300,7 +300,8 @@ class Linker:
         s = self.store
         s.delete_edges_by_relation(["calls", "imports", "inherits", "links",
                                     "decl_of", "references", "similar",
-                                    "registers", "may_call", "calls_slot", "expands"])
+                                    "registers", "may_call", "calls_slot", "expands",
+                                    "writes"])
         s.delete_nodes_by_kind("slot")          # re-derived below from rawrefs
         edges: list[EdgeRec] = []
         stats: dict[str, int] = defaultdict(int)
@@ -344,6 +345,8 @@ class Linker:
         self._py_index([d for k, d in all_refs if k == "call"
                         and d.get("cls") == "__inherits__"
                         and d.get("file", "").endswith((".py", ".pyi"))])
+        self.sol_value_types = {d["name"] for k, d in all_refs if k == "sol_valtype"}
+        self.sol_struct_names = {d["name"] for k, d in all_refs if k == "sol_struct"}
         for kind, d in all_refs:
             if kind in indirect:
                 indirect[kind].append(d)
@@ -351,6 +354,8 @@ class Linker:
             got: list[EdgeRec] = []
             if kind == "import":
                 continue                      # resolved in pass 1
+            elif kind == "sol_state":
+                got = self._resolve_sol_state(d)
             elif kind == "call" and d.get("guard"):
                 got = self._resolve_sol_guard(d)
             elif kind == "call" and d.get("fallback"):
@@ -1742,16 +1747,33 @@ class Linker:
         self.sol_children: dict[str, list[str]] = defaultdict(list)
         self._sol_lin_cache: dict[str, list[str]] = {}
         self.sol_unresolved_base: set[str] = set()
+        self.sol_guessed_base: set[str] = set()      # children with an ambiguous base
         for d in inherits:
-            base = self._sol_contract(d["name"], d.get("file", ""))
-            if not base:
-                self.sol_unresolved_base.add(d["caller_key"])
             child = d["caller_key"]
-            if base and base != child:
-                self.sol_bases[child].append(base)
-                self.sol_children[base].append(child)
+            base = self._sol_contract(d["name"], d.get("file", ""))
+            bases = [base] if base else []
+            if not base:
+                # several contracts carry that name and the imports do not
+                # decide: each may be the base. Link all of them (a write to an
+                # inherited variable must land somewhere), marked as a guess.
+                name = self.sol_aliases.get(d.get("file", ""), {}).get(d["name"], d["name"])
+                bases = sorted(k for k in self.by_class.get(name, ())
+                               if self.kind_of.get(k) in _SOL_CONTRACT_KINDS)
+                if bases:
+                    self.sol_guessed_base.add(child)
+                else:
+                    self.sol_unresolved_base.add(child)
+            for base in bases:
+                if base != child:
+                    self.sol_bases[child].append(base)
+                    self.sol_children[base].append(child)
         self.sol_free: dict[str, list[str]] = defaultdict(list)
         self.sol_state_type: dict[str, str] = {}
+        self.sol_state_decl: dict[str, str] = {}     # state var -> declared type text
+        self.sol_returns_storage: dict[str, list[str]] = {}   # accessor fn -> names
+        self.sol_readonly: set[str] = set()          # `view` / `pure` functions
+        self.sol_storage_fn: set[str] = set()        # functions with a `storage` parameter
+        self.sol_fn_by_name: dict[str, list[str]] = defaultdict(list)
         for r in self.store.conn.execute(
                 "SELECT n.key, n.meta FROM nodes n WHERE n.kind = 'state_var'"):
             try:
@@ -1762,6 +1784,11 @@ class Linker:
                 "public", "private", "internal", "immutable", "constant", "override")]
             if words:
                 self.sol_state_type[r["key"]] = words[-1]
+            try:
+                vmeta = json.loads(r["meta"]) if r["meta"] else {}
+            except json.JSONDecodeError:
+                vmeta = {}
+            self.sol_state_decl[r["key"]] = vmeta.get("decl_type") or t
         # (contract, method) -> [(key, arity)] incl. overloads `C.f@12`
         self.sol_methods: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
         self.sol_ptypes: dict[str, list[str]] = {}
@@ -1773,6 +1800,12 @@ class Linker:
             path, _, qual = r["key"].partition("::")
             cname, _, meth = qual.rpartition(".")
             meth = meth.split("@")[0]
+            self.sol_fn_by_name[meth].append(r["key"])
+            if r["meta"] and ('"mutability": "view"' in r["meta"]
+                              or '"mutability": "pure"' in r["meta"]):
+                self.sol_readonly.add(r["key"])
+            if r["meta"] and '"storage_params": true' in r["meta"]:
+                self.sol_storage_fn.add(r["key"])
             if not cname:                          # free (file-level) function
                 self.sol_free[meth].append(r["key"])
                 continue
@@ -1787,6 +1820,103 @@ class Linker:
                 pt = None
             if pt:
                 self.sol_ptypes[r["key"]] = pt
+            if r["meta"] and '"returns_storage"' in r["meta"]:
+                try:
+                    self.sol_returns_storage[r["key"]] = list(
+                        json.loads(r["meta"]).get("returns_storage") or [])
+                except json.JSONDecodeError:
+                    pass
+
+    _SOL_WRITE_CONF = {"direct": ("EXTRACTED", 1.0), "alias": ("INFERRED", 0.7),
+                       "slot": ("AMBIGUOUS", 0.4), "call": ("AMBIGUOUS", 0.4)}
+    _SOL_VALUE_RE = re.compile(r"^(?:u?int\d*|address(?: payable)?|bool|bytes\d*|string|"
+                               r"u?fixed\w*)$")
+    # `bytes` and `string` state can be written through a storage pointer
+    _SOL_SCALAR_RE = re.compile(r"^(?:u?int\d*|address(?: payable)?|bool|bytes\d+|"
+                                r"u?fixed\w*)$")
+
+    def _sol_ref_type(self, var_key: str) -> bool:
+        """Can other code write this state variable through a reference to it?
+        True for a mapping, an array, a struct; False for a value type (number,
+        address, bool, contract / interface, enum). Unknown user types count
+        as True: an extra candidate writer is cheaper than a hidden one."""
+        t = self.sol_state_decl.get(var_key, "")
+        if not t:
+            return True
+        if t.startswith("mapping") or t.endswith("]"):
+            return True
+        if self._SOL_SCALAR_RE.match(t):
+            return False
+        leaf = t.rsplit(".", 1)[-1]
+        if leaf in self.sol_struct_names:
+            return True                           # also when a contract / enum shares the name
+        if leaf in self.sol_value_types:
+            return False
+        if any(self.kind_of.get(k) in ("contract", "interface")
+               for k in self.by_class.get(leaf, [])):
+            return False
+        return True
+
+    def _resolve_sol_state(self, d: dict, _depth: int = 0) -> list[EdgeRec]:
+        """`sol_state`: function `src_key` of contract `recv` writes `name`.
+        The name is looked up through the contract's linearization: its own
+        state variables first, then each base contract's. A name that is a
+        function handing out a storage reference (`returns (T storage)`)
+        stands for the variables that function returns."""
+        contract, name, how = d.get("recv") or "", d["name"], d.get("value") or "direct"
+        if contract not in self.node_keys or d["src_key"] not in self.node_keys:
+            return []
+        if d["src_key"] in self.sol_readonly:
+            return []                             # the compiler forbids it
+        if how == "call" and _depth == 0:
+            # handed to `via(...)`. Only a function that takes a `storage`
+            # parameter can receive it; if every such function of that name is
+            # view / pure and returns no reference, nothing can be written
+            # through the call. No such function in the map (an imported
+            # library): the hand-off stays a candidate write.
+            targets = [t for t in self.sol_fn_by_name.get(d.get("field") or "", [])
+                       if t in self.sol_storage_fn]
+            if targets and all(t in self.sol_readonly and t not in self.sol_returns_storage
+                               for t in targets):
+                return []
+        chain = self._sol_linearized(contract)
+        if d.get("prev"):
+            # `Base.total = x`: only when Base really is this contract or a base
+            chain = [c for c in chain if c.rsplit("::", 1)[-1] == d["prev"]]
+            chain = self._sol_linearized(chain[0]) if chain else []
+            if not chain:
+                return []
+        conf, score = self._SOL_WRITE_CONF.get(how, ("AMBIGUOUS", 0.4))
+        for c in chain:
+            key = f"{c}.{name}"
+            if self.kind_of.get(key) == "state_var":
+                if how in ("alias", "call") and not self._sol_ref_type(key):
+                    return []
+                self.report["sol_state_writes"] += 1
+                if c != contract and any(x in self.sol_guessed_base for x in chain):
+                    conf, score = "AMBIGUOUS", 0.4    # which base it inherits is a guess
+                    more = [f"{o}.{name}" for o in chain
+                            if o != c and self.kind_of.get(f"{o}.{name}") == "state_var"]
+                    return [EdgeRec(d["src_key"], k, "writes", conf, score, score,
+                                    d.get("file"), d.get("line", 0)) for k in [key] + more]
+                return [EdgeRec(d["src_key"], key, "writes", conf, score, score,
+                                d.get("file"), d.get("line", 0))]
+            if _depth < 3:
+                for mkey, _arity in self.sol_methods.get((c, name), []):
+                    roots = self.sol_returns_storage.get(mkey)
+                    if roots is None:
+                        continue
+                    out: list[EdgeRec] = []
+                    for root in roots:
+                        out += self._resolve_sol_state(
+                            dict(d, name=root, recv=c,
+                                 value="call" if how == "call" else "alias"), _depth + 1)
+                    if out:
+                        return out
+        if how != "call" and any(x in self.sol_unresolved_base for x in chain):
+            # a base contract is not in the map: the name may be its variable
+            self.report["sol_state_unresolved_base"] += 1
+        return []
 
     def _sol_descendants(self, start: str) -> list[str]:
         out, seen, todo = [], {start}, [start]
@@ -1961,6 +2091,7 @@ class Linker:
         for d in dispatches:
             caller, stype, meth = d["src_key"], d.get("stype"), d["field"]
             src_file, line, arity = d.get("file", ""), d.get("line", 0), d.get("arity")
+            inherited = False
             if not stype and d.get("prev") and caller in self.node_keys:
                 # `vault.settle()`: `vault` may be a state variable of this
                 # contract or of any base — its declared type types the call
@@ -1969,23 +2100,42 @@ class Linker:
                     t = self.sol_state_type.get(f"{c}.{d['prev']}")
                     if t:
                         stype = t
-                        self._sol_typed_sites.add((caller, line, meth))
+                        inherited = True
                         break
             if caller not in self.node_keys or not stype:
                 continue
+            lib_edges: list[EdgeRec] = []
             for lib in global_using.get(stype, []):
                 lk = self._sol_contract(lib, src_file)
                 if lk and (lk, meth) in self.sol_methods:
                     keys, conf = self._sol_pick(self.sol_methods[(lk, meth)],
                                                 None if arity is None else arity + 1, caller)
-                    out += [EdgeRec(caller, k, "calls", conf, 1.0, 1.0, src_file, line)
-                            for k in keys]
+                    lib_edges += [EdgeRec(caller, k, "calls", conf, 1.0, 1.0, src_file, line)
+                                  for k in keys]
                 elif lib == meth and self.sol_free.get(meth):
-                    out += [EdgeRec(caller, k, "calls", "INFERRED", 0.8, 0.8, src_file, line)
-                            for k in self.sol_free[meth]]
+                    lib_edges += [EdgeRec(caller, k, "calls", "INFERRED", 0.8, 0.8,
+                                          src_file, line) for k in self.sol_free[meth]]
+            out += lib_edges
             base = self._sol_contract(stype, src_file)
             chain = self._sol_linearized(base) if base else []
             overloads = [x for c in chain for x in self.sol_methods.get((c, meth), [])]
+            if inherited and not base and (
+                    stype == "mapping" or "[" in stype or self._SOL_VALUE_RE.match(stype)):
+                # `bal.credit(a, x)` on a mapping / array / number: it can only be
+                # a `using L for ...` library call — keep the bare-name link
+                self.report["dispatch_not_on_type"] += 1
+                continue
+            if inherited:
+                # the type came from a base contract's variable. If that type is
+                # in the map and neither it nor a contract deriving from it has
+                # the method, the call is a `using L for T` library call the
+                # caller's file declares: keep the bare-name link, never
+                # invent `slot::T.method`
+                if (base and not overloads and not lib_edges and not any(
+                        self.sol_methods.get((c, meth)) for c in self._sol_descendants(base))):
+                    self.report["dispatch_not_on_type"] += 1
+                    continue
+                self._sol_typed_sites.add((caller, line, meth))
             suffix = f"/{arity}" if arity is not None and len(overloads) > 1 else ""
             sk = f"slot::{base or stype}.{meth}{suffix}"
             tname = base.split("::")[-1] if base else stype

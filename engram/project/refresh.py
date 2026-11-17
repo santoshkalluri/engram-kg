@@ -95,8 +95,12 @@ def refresh_model(map_db: Path) -> dict:
                 "SELECT c.*, e.id evidence_id, e.status evidence_status FROM model_claims c "
                 "LEFT JOIN model_claim_evidence ce ON ce.claim_id=c.id AND ce.dependency='supports' "
                 "LEFT JOIN model_evidence e ON e.id=ce.evidence_id ORDER BY c.id").fetchall()
+            from .checks import checked_claims, sync as sync_checks
+            derived = checked_claims(con)        # status comes from their checks
             for row in claims:
                 if row["evidence_status"] == "current" or row["status"] not in ("active", "unsupported"):
+                    continue
+                if row["id"] in derived:
                     continue
                 changed_claims.add(row["id"])
                 stats["stale_claims"] += 1
@@ -125,6 +129,11 @@ def refresh_model(map_db: Path) -> dict:
                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (stamp_row["value"],))
             _event(con, "model", "model_refreshed",
                    {"graph_build": stamp_row["value"], **stats}, now)
+            if derived:
+                check_stats = sync_checks(map_db, con)
+                stats["new_checks"] = check_stats["added"]
+                stats["reopened_checks"] = check_stats["reopened"]
+                stats["gone_checks"] = check_stats["gone"]
             con.commit()
             return stats
         except Exception:
